@@ -13,12 +13,12 @@
 #define TWR_FUNC_CODE_FINAL    0x23
 
 /* SS-TWR frame structure (simplified):
- * [FC(2)] [SeqNum(1)] [PAN_ID(2)] [Dst(2)] [Src(2)] [FuncCode(1)] [Payload...] [FCS(2)]
- * Total header = 10 bytes before func code, FCS auto-appended by DW3000
+ * [FC(2)] [SeqNum(1)] [PAN_ID(2)] [Dst(2)] [Src(2)] = 9 bytes MAC header
+ * [FuncCode(1)] [Payload...] [FCS(2, auto-appended by DW3000)]
  */
-#define TWR_FRAME_HEADER_LEN   10
-#define TWR_POLL_MSG_LEN       12   /* Header(10) + FuncCode(1) + SeqNum(1) */
-#define TWR_RESP_MSG_LEN       18   /* Header(10) + FuncCode(1) + SeqNum(1) + Treply(4) + Pad(2) */
+#define TWR_MAC_HEADER_LEN     9
+#define TWR_POLL_MSG_LEN       12   /* Header(9) + FuncCode(1) + SeqNum(1) + Reserved(1) */
+#define TWR_RESP_MSG_LEN       18   /* Header(9) + FuncCode(1) + SeqNum(1) + Reserved(1) + Treply(4) + Pad(2) */
 
 /* Response turnaround delay: time (in UWB ~15.65ps ticks) the responder
  * takes from RX Poll to TX Response.  Adjust based on code execution time. */

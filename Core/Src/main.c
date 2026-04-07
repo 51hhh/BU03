@@ -96,7 +96,7 @@ volatile uint32_t dbg_spi_hal_ret = 0;    /* HAL_SPI return code */
 volatile uint32_t dbg_miso_cs_high = 0;   /* GPIOI IDR with CS high (idle) */
 volatile uint32_t dbg_miso_cs_low  = 0;   /* GPIOI IDR with CS low (active) */
 volatile uint32_t dbg_miso_after_clk = 0; /* GPIOI IDR after sending clock */
-volatile uint32_t dbg_raw_rx_mode3 = 0;   /* tryRead with Mode 3 *//* USER CODE END PV */
+/* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
@@ -144,8 +144,8 @@ int main(void)
   MX_USART3_UART_Init();
   MX_CAN2_Init();
   MX_SPI1_Init();
-  MX_TIM10_Init();
   MX_SPI2_Init();
+  MX_TIM10_Init();
   /* USER CODE BEGIN 2 */
 
   /* ---- Debug: announce start via UART ---- */
@@ -191,24 +191,6 @@ int main(void)
                      | ((uint32_t)rx_buf[3] << 16)
                      | ((uint32_t)rx_buf[4] << 24);
 
-      /* Try SPI Mode 3 (CPOL=1, CPHA=1) in case DW3000 needs it */
-      __HAL_SPI_DISABLE(&hspi2);
-      uint32_t saved_cr1 = SPI2->CR1;
-      SPI2->CR1 = (saved_cr1 | SPI_CR1_CPOL | SPI_CR1_CPHA);
-      __HAL_SPI_ENABLE(&hspi2);
-      uint8_t rx_m3[5] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_RESET);
-      HAL_SPI_TransmitReceive(&hspi2, tx_buf, rx_m3, 5, 100);
-      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);
-      dbg_raw_rx_mode3 = (uint32_t)rx_m3[1]
-                       | ((uint32_t)rx_m3[2] << 8)
-                       | ((uint32_t)rx_m3[3] << 16)
-                       | ((uint32_t)rx_m3[4] << 24);
-      /* Restore Mode 0 */
-      __HAL_SPI_DISABLE(&hspi2);
-      SPI2->CR1 = saved_cr1;
-      __HAL_SPI_ENABLE(&hspi2);
-
       /* UART report all diagnostics */
       int len = snprintf(uart_buf, sizeof(uart_buf),
           "[HW] CR1=0x%04lX SR=0x%04lX MODER=0x%08lX AFR=0x%08lX\r\n",
@@ -223,8 +205,8 @@ int main(void)
       HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
 
       len = snprintf(uart_buf, sizeof(uart_buf),
-          "[HW] Mode0=0x%08lX Mode3=0x%08lX ret=%ld\r\n",
-          (unsigned long)dbg_raw_spi_rx, (unsigned long)dbg_raw_rx_mode3,
+          "[HW] Mode0=0x%08lX ret=%ld\r\n",
+          (unsigned long)dbg_raw_spi_rx,
           (unsigned long)dbg_spi_hal_ret);
       HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
   }
@@ -397,6 +379,7 @@ void SystemClock_Config(void)
   __HAL_RCC_PWR_CLK_ENABLE();
   __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
 
+    // 这是使用openocd调试关键，如果不设置会导致调试跑分，每次重新生成项目会丢失。
     // 先将时钟源选择为内部时钟
     RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_SYSCLK;
     RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;

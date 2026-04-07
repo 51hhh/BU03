@@ -12,6 +12,9 @@ extern SPI_HandleTypeDef hspi2;
 /* SPI timeout (ms) */
 #define DW3000_SPI_TIMEOUT  10
 
+/* SPI error counter — incremented on any HAL_SPI failure */
+static volatile uint32_t spi_error_count = 0;
+
 /* ================================================================
  * Internal: Build SPI header bytes
  * Returns header length (1, 2, or 3)
@@ -77,7 +80,9 @@ void dw3000_spi_set_speed(dw3000_spi_speed_t speed)
 void dw3000_spi_fast_cmd(uint8_t cmd)
 {
     DW3000_CS_LOW();
-    HAL_SPI_Transmit(&hspi2, &cmd, 1, DW3000_SPI_TIMEOUT);
+    if (HAL_SPI_Transmit(&hspi2, &cmd, 1, DW3000_SPI_TIMEOUT) != HAL_OK) {
+        spi_error_count++;
+    }
     DW3000_CS_HIGH();
 }
 
@@ -87,8 +92,12 @@ void dw3000_spi_read(uint32_t reg_addr, uint8_t *buf, uint16_t len)
     uint8_t hdr_len = build_header(reg_addr, DW3000_SPI_RD, hdr);
 
     DW3000_CS_LOW();
-    HAL_SPI_Transmit(&hspi2, hdr, hdr_len, DW3000_SPI_TIMEOUT);
-    HAL_SPI_Receive(&hspi2, buf, len, DW3000_SPI_TIMEOUT);
+    if (HAL_SPI_Transmit(&hspi2, hdr, hdr_len, DW3000_SPI_TIMEOUT) != HAL_OK) {
+        spi_error_count++;
+    }
+    if (HAL_SPI_Receive(&hspi2, buf, len, DW3000_SPI_TIMEOUT) != HAL_OK) {
+        spi_error_count++;
+    }
     DW3000_CS_HIGH();
 }
 
@@ -98,8 +107,12 @@ void dw3000_spi_write(uint32_t reg_addr, const uint8_t *buf, uint16_t len)
     uint8_t hdr_len = build_header(reg_addr, DW3000_SPI_WR, hdr);
 
     DW3000_CS_LOW();
-    HAL_SPI_Transmit(&hspi2, hdr, hdr_len, DW3000_SPI_TIMEOUT);
-    HAL_SPI_Transmit(&hspi2, (uint8_t *)buf, len, DW3000_SPI_TIMEOUT);
+    if (HAL_SPI_Transmit(&hspi2, hdr, hdr_len, DW3000_SPI_TIMEOUT) != HAL_OK) {
+        spi_error_count++;
+    }
+    if (HAL_SPI_Transmit(&hspi2, (uint8_t *)buf, len, DW3000_SPI_TIMEOUT) != HAL_OK) {
+        spi_error_count++;
+    }
     DW3000_CS_HIGH();
 }
 
@@ -160,4 +173,14 @@ uint8_t dw3000_spi_read8(uint32_t reg_addr)
 void dw3000_spi_write8(uint32_t reg_addr, uint8_t val)
 {
     dw3000_spi_write(reg_addr, &val, 1);
+}
+
+uint32_t dw3000_spi_get_error(void)
+{
+    return spi_error_count;
+}
+
+void dw3000_spi_clear_error(void)
+{
+    spi_error_count = 0;
 }

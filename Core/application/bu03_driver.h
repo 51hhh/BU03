@@ -101,7 +101,7 @@ typedef struct {
 /* RX result */
 typedef struct {
     uint8_t  data[127];   /* Received frame data */
-    uint16_t len;         /* Frame length (including FCS) */
+    uint16_t len;         /* Frame data length (excluding 2-byte FCS) */
     uint64_t rx_timestamp; /* RX timestamp (40-bit, ~15.65ps units) */
 } bu03_rx_frame_t;
 
@@ -115,9 +115,9 @@ typedef struct {
 bu03_status_t bu03_init(bu03_dev_info_t *info);
 
 /**
- * Hardware reset via RST pin.
+ * Hardware reset via RST pin. Returns BU03_OK or BU03_ERR_SPI if SPIRDY timeout.
  */
-void bu03_hw_reset(void);
+bu03_status_t bu03_hw_reset(void);
 
 /**
  * Read DEV_ID register.

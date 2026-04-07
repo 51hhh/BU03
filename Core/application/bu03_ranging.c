@@ -64,8 +64,8 @@ float bu03_read_pdoa_rad(void)
     if (pdoa_raw & 0x2000) {
         pdoa_raw |= 0xC000;
     }
-    /* Convert to radians: DW3000 PDOA LSB = 2π/2048 (per Qorvo official driver) */
-    return (float)pdoa_raw * (2.0f * (float)M_PI / 2048.0f);
+    /* Convert to radians: DW3000 PDOA LSB = 2π/4096 (per DW3000 User Manual) */
+    return (float)pdoa_raw * (2.0f * (float)M_PI / 4096.0f);
 }
 
 float bu03_pdoa_to_angle_deg(float pdoa_rad, float ant_spacing_m,
@@ -103,12 +103,9 @@ bu03_status_t bu03_tag_do_twr(const bu03_ranging_config_t *cfg,
     ret = bu03_tx_write(poll_msg, TWR_POLL_MSG_LEN);
     if (ret != BU03_OK) return ret;
 
-    /* TX with ranging bit, then auto-switch to RX */
-    /* Use TX_W4R: transmit then wait for response */
+    /* Set ranging bit (TR) in TX_FCTRL — frame length already set by bu03_tx_write */
     uint32_t tx_fctrl = dw3000_spi_read32(DW3000_TX_FCTRL);
     tx_fctrl |= TX_FCTRL_TR_BIT_MASK;
-    tx_fctrl &= ~TX_FCTRL_TXFLEN_BIT_MASK;
-    tx_fctrl |= ((uint32_t)(TWR_POLL_MSG_LEN + 2) & TX_FCTRL_TXFLEN_BIT_MASK);
     dw3000_spi_write32(DW3000_TX_FCTRL, tx_fctrl);
 
     /* Set RX-after-TX timeout */
@@ -122,12 +119,19 @@ bu03_status_t bu03_tag_do_twr(const bu03_ranging_config_t *cfg,
 
     /* ---- 2. Wait for TX complete ---- */
     uint32_t tick_start = HAL_GetTick();
+    bool tx_done = false;
     while ((HAL_GetTick() - tick_start) < 20) {
         uint32_t status = dw3000_spi_read32(DW3000_SYS_STATUS);
         if (status & SYS_STATUS_TXFRS_BIT_MASK) {
             dw3000_spi_write32(DW3000_SYS_STATUS, SYS_STATUS_ALL_TX_EVENTS);
+            tx_done = true;
             break;
         }
+    }
+    if (!tx_done) {
+        bu03_force_idle();
+        tag_seq_num++;
+        return BU03_ERR_TIMEOUT;
     }
 
     /* Read Poll TX timestamp */
@@ -142,7 +146,9 @@ bu03_status_t bu03_tag_do_twr(const bu03_ranging_config_t *cfg,
     }
 
     /* ---- 4. Validate Response ---- */
-    if (rx_frame.len < TWR_RESP_MSG_LEN || rx_frame.data[9] != TWR_FUNC_CODE_RESP) {
+    uint16_t resp_src = (uint16_t)rx_frame.data[7] | ((uint16_t)rx_frame.data[8] << 8);
+    if (rx_frame.len < TWR_RESP_MSG_LEN || rx_frame.data[9] != TWR_FUNC_CODE_RESP
+        || resp_src != cfg->peer_addr) {
         tag_seq_num++;
         return BU03_ERR_TIMEOUT;
     }

@@ -81,4 +81,15 @@ uint8_t dw3000_spi_read8(uint32_t reg_addr);
  */
 void dw3000_spi_write8(uint32_t reg_addr, uint8_t val);
 
+/**
+ * Get accumulated SPI error count since last clear.
+ * Non-zero indicates HAL_SPI failures occurred.
+ */
+uint32_t dw3000_spi_get_error(void);
+
+/**
+ * Clear the SPI error counter.
+ */
+void dw3000_spi_clear_error(void);
+
 #endif /* DW3000_SPI_H */

@@ -93,6 +93,14 @@
 #define DW3000_STS_CFG0        0x20000   /* STS Config (4B) */
 #define DW3000_STS_CTRL        0x20004   /* STS Control */
 #define DW3000_STS_STS         0x20008   /* STS Status / ACC_QUAL */
+#define DW3000_STS_KEY0        0x20010   /* STS AES Key Reg 0 */
+#define DW3000_STS_KEY1        0x20014   /* STS AES Key Reg 1 */
+#define DW3000_STS_KEY2        0x20018   /* STS AES Key Reg 2 */
+#define DW3000_STS_KEY3        0x2001C   /* STS AES Key Reg 3 */
+#define DW3000_STS_IV0         0x20020   /* STS AES IV Reg 0 */
+#define DW3000_STS_IV1         0x20024   /* STS AES IV Reg 1 */
+#define DW3000_STS_IV2         0x20028   /* STS AES IV Reg 2 */
+#define DW3000_STS_IV3         0x2002C   /* STS AES IV Reg 3 */
 
 /* ================================================================
  * Register File 0x06: RX_TUNE (DTUNE)
@@ -257,6 +265,7 @@
 #define SYS_STATUS_PLL_HILO_BIT_MASK   0x02000000UL  /* PLL Lock Lost */
 #define SYS_STATUS_RXSTO_BIT_MASK      0x04000000UL  /* SFD Timeout */
 #define SYS_STATUS_ARFE_BIT_MASK       0x20000000UL  /* Frame Error */
+#define SYS_STATUS_HPDWARN_BIT_MASK    0x08000000UL  /* Half Period Delay Warning (delayed TX missed) */
 
 /* Combined masks for convenience */
 #define SYS_STATUS_ALL_RX_GOOD   (SYS_STATUS_RXFCG_BIT_MASK)
@@ -336,11 +345,9 @@
 #define DW3000_OTP_BIAS_TUNE_ADDR      0x0A
 #define DW3000_OTP_DGC_TUNE_ADDR       0x20
 
-/* ================================================================
- * TX_CTRL_HI (PG Delay per channel)
- * ================================================================ */
-#define TX_CTRL_HI_PG_DELAY_CH5        0x34U  /* Typical for Channel 5 */
-#define TX_CTRL_HI_PG_DELAY_CH9        0x34U  /* Typical for Channel 9 */
+/* TX_CTRL_HI (PG Delay per channel) — from DW3000 User Manual Table 11-2 */
+#define TX_CTRL_HI_PG_DELAY_CH5        0x34U
+#define TX_CTRL_HI_PG_DELAY_CH9        0x34U
 
 /* ================================================================
  * PLL_CFG values per channel

@@ -115,7 +115,7 @@ static bu03_status_t wait_pll_lock(uint32_t timeout_ms)
  * Public: Core API
  * ================================================================ */
 
-void bu03_hw_reset(void)
+bu03_status_t bu03_hw_reset(void)
 {
     DW3000_RST_LOW();
     HAL_Delay(2);
@@ -128,10 +128,11 @@ void bu03_hw_reset(void)
         uint32_t status = dw3000_spi_read32(DW3000_SYS_STATUS);
         if (status & SYS_STATUS_SPIRDY_BIT_MASK) {
             dw3000_spi_write32(DW3000_SYS_STATUS, SYS_STATUS_SPIRDY_BIT_MASK);
-            return;
+            return BU03_OK;
         }
         HAL_Delay(1);
     }
+    return BU03_ERR_SPI;
 }
 
 uint32_t bu03_read_dev_id(void)
@@ -169,7 +170,7 @@ bu03_status_t bu03_init(bu03_dev_info_t *info)
     HAL_Delay(5);  /* Wait for oscillator startup */
 
     dbg_init_step = 4;  /* hw_reset */
-    bu03_hw_reset();
+    bu03_hw_reset();  /* May fail if RST pin not connected, continue to DEV_ID check */
 
     /* Read SYS_STATUS for debug after reset */
     dbg_sys_status = dw3000_spi_read32(DW3000_SYS_STATUS);
@@ -287,7 +288,28 @@ bu03_status_t bu03_configure(const bu03_phy_config_t *cfg)
         sys_cfg &= ~SYS_CFG_PHR_6M8_BIT_MASK;
     }
     sys_cfg |= SYS_CFG_CIA_IPATOV_BIT_MASK;
+    /* Enable CIA on STS when PDOA is active */
+    if (cfg->pdoa_mode != BU03_PDOA_MODE_OFF) {
+        sys_cfg |= SYS_CFG_CIA_STS_BIT_MASK;
+    }
     dw3000_spi_write32(DW3000_SYS_CFG, sys_cfg);
+
+    /* ---- STS Configuration (required for PDOA) ---- */
+    if (cfg->pdoa_mode != BU03_PDOA_MODE_OFF) {
+        /* STS_CFG0: CPS_LEN = (64/8 - 1) = 7 → 64 STS symbols */
+        dw3000_spi_write32(DW3000_STS_CFG0, 0x07);
+        /* Default STS key and IV (zeros) — both sides must match */
+        dw3000_spi_write32(DW3000_STS_KEY0, 0x14EB220FUL);
+        dw3000_spi_write32(DW3000_STS_KEY1, 0xF86050A8UL);
+        dw3000_spi_write32(DW3000_STS_KEY2, 0xD1D336AAUL);
+        dw3000_spi_write32(DW3000_STS_KEY3, 0x14148674UL);
+        dw3000_spi_write32(DW3000_STS_IV0, 0x1F9A3DE4UL);
+        dw3000_spi_write32(DW3000_STS_IV1, 0xD37EC3CAUL);
+        dw3000_spi_write32(DW3000_STS_IV2, 0xC44FA8FBUL);
+        dw3000_spi_write32(DW3000_STS_IV3, 0x362EEB34UL);
+        /* Load STS key+IV into STS engine */
+        dw3000_spi_write8(DW3000_STS_CTRL, 0x01);
+    }
 
     /* ---- DTUNE0: PAC size [1:0] + SFD timeout [31:16] ---- */
     uint32_t dtune0 = (uint32_t)(cfg->pac & DTUNE0_PRE_PAC_SYM_MASK);
@@ -334,7 +356,8 @@ bu03_status_t bu03_configure(const bu03_phy_config_t *cfg)
         bu03_set_rx_timeout(cfg->rx_timeout_uus);
     }
 
-    /* ---- PLL calibration: write PLL_CAL to trigger, then verify lock ---- */
+    /* ---- PLL calibration: trigger then verify lock ---- */
+    /* PLL_CAL value: 0x81 for both CH5 and CH9 (Qorvo DW3000 API reference) */
     dw3000_spi_write32(DW3000_PLL_CAL, 0x81);
     HAL_Delay(1);
     /* Enable RX briefly to verify PLL locks */
@@ -416,6 +439,12 @@ bu03_status_t bu03_tx_start_delayed(uint32_t dx_time, bool ranging)
     uint32_t tick_start = HAL_GetTick();
     while ((HAL_GetTick() - tick_start) < 100) {
         uint32_t status = dw3000_spi_read32(DW3000_SYS_STATUS);
+        if (status & SYS_STATUS_HPDWARN_BIT_MASK) {
+            /* Delayed TX time already passed */
+            dw3000_spi_write32(DW3000_SYS_STATUS, SYS_STATUS_HPDWARN_BIT_MASK);
+            bu03_force_idle();
+            return BU03_ERR_TIMEOUT;
+        }
         if (status & SYS_STATUS_TXFRS_BIT_MASK) {
             dw3000_spi_write32(DW3000_SYS_STATUS, SYS_STATUS_ALL_TX_EVENTS);
             return BU03_OK;
@@ -455,7 +484,11 @@ bu03_status_t bu03_rx_wait(bu03_rx_frame_t *frame, uint32_t timeout_ms)
             }
 
             /* RXFLEN includes 2-byte FCS, but DW3000 does not store FCS in buffer */
-            if (frame_len > 2) frame_len -= 2;
+            if (frame_len <= 2) {
+                bu03_force_idle();
+                return BU03_ERR_TIMEOUT;
+            }
+            frame_len -= 2;
             frame->len = frame_len;
             dw3000_spi_read(DW3000_RX_BUFFER_0, frame->data, frame_len);
             frame->rx_timestamp = dw3000_spi_read40(DW3000_RX_TIME_0);
