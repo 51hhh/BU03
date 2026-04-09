@@ -112,6 +112,7 @@ bu03_status_t bu03_tag_do_twr(const bu03_ranging_config_t *cfg,
     bu03_set_rx_timeout(TWR_RX_TIMEOUT_UUS);
 
     /* Clear all event flags */
+    /* Clear all event flags before TX */
     dw3000_spi_write32(DW3000_SYS_STATUS, 0xFFFFFFFFUL);
 
     /* TX_W4R: transmit then automatically enable receiver */
@@ -190,11 +191,21 @@ bu03_status_t bu03_anchor_respond_twr(const bu03_ranging_config_t *cfg,
     bu03_status_t ret;
     memset(result, 0, sizeof(*result));
 
-    /* ---- 1. Enable RX and wait for Poll ---- */
-    bu03_rx_enable();
-
+    /* ---- 1. Enable RX and wait for Poll (retry on RX errors within window) ---- */
+    uint32_t wait_start = HAL_GetTick();
     bu03_rx_frame_t rx_frame;
-    ret = bu03_rx_wait(&rx_frame, 500);
+    ret = BU03_ERR_TIMEOUT;
+
+    while ((HAL_GetTick() - wait_start) < 500) {
+        dw3000_spi_write32(DW3000_SYS_STATUS, 0xFFFFFFFFUL);
+        bu03_force_idle();
+        bu03_rx_enable();
+
+        uint32_t remaining = 500 - (HAL_GetTick() - wait_start);
+        if (remaining == 0) break;
+        ret = bu03_rx_wait(&rx_frame, remaining);
+        if (ret == BU03_OK) break;
+    }
     if (ret != BU03_OK) return ret;
 
     /* Validate it's a Poll */
@@ -218,8 +229,11 @@ bu03_status_t bu03_anchor_respond_twr(const bu03_ranging_config_t *cfg,
     uint64_t resp_tx_time_64 = poll_rx_ts + (TWR_RESP_DELAY_UUS * UUS_TO_DWT_TIME);
     uint32_t dx_time = (uint32_t)((resp_tx_time_64 >> 8) & 0xFFFFFFFFUL);
 
-    /* Treply uses aligned TX time (low 9 bits zeroed by delayed TX mechanism) */
-    uint64_t resp_tx_ts = ((uint64_t)dx_time << 8) & TS_40BIT_MASK;
+    /* Treply: must include tx_ant_delay so both sides consistently use
+     * antenna-delay-adjusted timestamps. DX_TIME<<8 is raw RF emission time;
+     * adding tx_ant_delay matches what TAG sees (RX/TX timestamps include delays). */
+    uint16_t tx_ant_delay = dw3000_spi_read16(DW3000_TX_ANTD);
+    uint64_t resp_tx_ts = (((uint64_t)dx_time << 8) + tx_ant_delay) & TS_40BIT_MASK;
     uint32_t treply = (uint32_t)((resp_tx_ts - poll_rx_ts) & TS_40BIT_MASK);
     result->treply = treply;
 

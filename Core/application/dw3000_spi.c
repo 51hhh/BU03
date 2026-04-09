@@ -17,37 +17,35 @@ static volatile uint32_t spi_error_count = 0;
 
 /* ================================================================
  * Internal: Build SPI header bytes
- * Returns header length (1, 2, or 3)
+ * Returns header length (1 or 2)
  *
- * Format:
- *   1-byte: [R/W | BASE[5:0] | 0]                             sub==0
- *   2-byte: [R/W | BASE[5:0] | 1] [SUB[5:0]<<2 | MODE=00]    sub < 0x40
- *   3-byte: [R/W | BASE[5:0] | 1] [SUB_HI[5:0]<<2 | MODE=01] [SUB_LO[7:0]]  sub >= 0x40
- *     full_sub = (SUB_HI << 8) | SUB_LO
+ * DW3000 SPI header format (per Qorvo dwt_xfer3000):
+ *   Byte 0: [R/W(7) | EA(6) | FID[4:0](5:1) | OFFSET[6](0)]
+ *   Byte 1: [OFFSET[5:0](7:2) | MODE(1:0)]
+ *
+ *   1-byte FARW:  offset==0 → EA=0, bit0=0
+ *   2-byte EAMRW: offset!=0 → EA=1 (bit6 set)
+ *   MODE: 00=standard R/W
  * ================================================================ */
 static uint8_t build_header(uint32_t reg_addr, uint8_t rw_bit, uint8_t hdr[3])
 {
-    uint8_t base = DW3000_REG_BASE(reg_addr);
-    uint16_t sub = DW3000_REG_SUB(reg_addr);
+    uint16_t reg_file   = 0x1F & (reg_addr >> 16);
+    uint16_t reg_offset = 0x7F & reg_addr;
 
-    if (sub == 0) {
-        hdr[0] = rw_bit | (base << 1);
+    /* Pack address: [FID(5) << 9 | OFFSET(7) << 2] */
+    uint16_t addr = (reg_file << 9) | (reg_offset << 2);
+
+    hdr[0] = rw_bit | (uint8_t)(addr >> 8);
+    hdr[1] = (uint8_t)(addr & 0xFF);
+
+    if (reg_offset == 0) {
+        /* 1-byte FARW */
         return 1;
     }
 
-    /* Byte 0: [R/W | BASE[5:0] | EA=1] */
-    hdr[0] = rw_bit | (base << 1) | DW3000_SPI_EA;
-
-    if (sub < 0x40) {
-        /* 2-byte standard: [SUB[5:0] << 2 | MODE=00] */
-        hdr[1] = (uint8_t)((sub & 0x3F) << 2) | DW3000_SPI_MODE_STD;
-        return 2;
-    }
-
-    /* 3-byte extended: sub_hi = sub >> 8, sub_lo = sub & 0xFF */
-    hdr[1] = (uint8_t)(((sub >> 8) & 0x3F) << 2) | DW3000_SPI_MODE_EXT;
-    hdr[2] = (uint8_t)(sub & 0xFF);
-    return 3;
+    /* 2-byte EAMRW: set bit6 = EA */
+    hdr[0] |= 0x40;
+    return 2;
 }
 
 /* ================================================================

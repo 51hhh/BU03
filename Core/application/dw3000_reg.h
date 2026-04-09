@@ -4,53 +4,53 @@
 #include <stdint.h>
 
 /*
- * DW3000 Register Address Encoding (from Decawave/Qorvo official driver)
- * ======================================================================
- * Flat 32-bit address = (register_file_id << 16) | sub_offset
+ * DW3000 Register Address Encoding (from Qorvo dwt_xfer3000)
+ * ============================================================
+ * Flat 32-bit address = (register_file_id << 16) | offset
  *
- * SPI Header Construction:
- *   1-byte header (sub==0):   [R/W | BASE[5:0] | 0]
- *   2-byte header (sub<0x40): [R/W | BASE[5:0] | 1] [SUB[5:0] << 2 | MODE=00]
- *   3-byte header (sub>=0x40):[R/W | BASE[5:0] | 1] [SUB_HI[5:0] << 2 | MODE=01] [SUB_LO[7:0]]
- *     where full_sub = (SUB_HI << 8) | SUB_LO
+ * SPI Header (per Qorvo official driver):
+ *   Byte 0: [R/W(7) | EA(6) | FID[4:0](5:1) | OFFSET[6](0)]
+ *   Byte 1: [OFFSET[5:0](7:2) | MODE(1:0)]
  *
- *   R/W: bit7: 0=read (6-bit base), 1=write (bit6=0) or fast_cmd (bit6=1)
- *   MODE: 00=standard 6-bit sub, 01=extended 14-bit sub
+ *   1-byte FARW:  offset==0 → EA=0
+ *   2-byte EAMRW: offset!=0 → EA=1 (bit6)
+ *   Fast Command: [1(7) | 0(6) | CMD[4:0](5:1) | 1(0)]
+ *
+ *   FID: 5 bits (0-31), OFFSET: 7 bits (0-127), MODE: 00=R/W
  */
-#define DW3000_REG_BASE(addr)    (((addr) >> 16) & 0x3F)
-#define DW3000_REG_SUB(addr)     ((addr) & 0x3FFF)
+#define DW3000_REG_BASE(addr)    (0x1F & ((addr) >> 16))
+#define DW3000_REG_SUB(addr)     (0x7F & (addr))
 
 /* SPI header bit masks */
-#define DW3000_SPI_RD        0x00
-#define DW3000_SPI_WR        0x80
-#define DW3000_SPI_FAC       0xC0   /* Fast command: bit7=1, bit6=1 */
-#define DW3000_SPI_EA        0x01   /* Extended addressing bit */
-#define DW3000_SPI_MODE_STD  0x00   /* Mode=00: standard 6-bit sub */
-#define DW3000_SPI_MODE_EXT  0x01   /* Mode=01: extended 14-bit sub */
+#define DW3000_SPI_RD        0x00   /* bit7=0: read */
+#define DW3000_SPI_WR        0x80   /* bit7=1: write */
+#define DW3000_SPI_EA        0x40   /* bit6=1: extended address (2-byte header) */
+#define DW3000_SPI_FAC       0x81   /* Fast command base: bit7=1, bit0=1 */
 
 /* ================================================================
- * Fast Commands (pre-encoded SPI bytes: 0xC0 | (CMD << 1))
+ * Fast Commands (pre-encoded SPI bytes: 0x81 | (CMD << 1))
+ *   Format: [1(7) | 0(6) | CMD[4:0](5:1) | 1(0)]
  * ================================================================ */
-#define DW3000_CMD_TXRXOFF        0xC0
-#define DW3000_CMD_TX             0xC2
-#define DW3000_CMD_RX             0xC4
-#define DW3000_CMD_DTX            0xC6
-#define DW3000_CMD_DRX            0xC8
-#define DW3000_CMD_DTX_TS         0xCA
-#define DW3000_CMD_DRX_TS         0xCC
-#define DW3000_CMD_DTX_RS         0xCE
-#define DW3000_CMD_DRX_RS         0xD0
-#define DW3000_CMD_DTX_REF        0xD2
-#define DW3000_CMD_DRX_REF        0xD4
-#define DW3000_CMD_CCA_TX         0xD6
-#define DW3000_CMD_TX_W4R         0xD8
-#define DW3000_CMD_DTX_W4R        0xDA
-#define DW3000_CMD_DTX_TS_W4R     0xDC
-#define DW3000_CMD_DTX_RS_W4R     0xDE
-#define DW3000_CMD_DTX_REF_W4R    0xE0
-#define DW3000_CMD_CCA_TX_W4R     0xE2
-#define DW3000_CMD_CLR_IRQS       0xE4
-#define DW3000_CMD_DB_TOGGLE      0xE6
+#define DW3000_CMD_TXRXOFF        0x81   /* CMD=0  */
+#define DW3000_CMD_TX             0x83   /* CMD=1  */
+#define DW3000_CMD_RX             0x85   /* CMD=2  */
+#define DW3000_CMD_DTX            0x87   /* CMD=3  */
+#define DW3000_CMD_DRX            0x89   /* CMD=4  */
+#define DW3000_CMD_DTX_TS         0x8B   /* CMD=5  */
+#define DW3000_CMD_DRX_TS         0x8D   /* CMD=6  */
+#define DW3000_CMD_DTX_RS         0x8F   /* CMD=7  */
+#define DW3000_CMD_DRX_RS         0x91   /* CMD=8  */
+#define DW3000_CMD_DTX_REF        0x93   /* CMD=9  */
+#define DW3000_CMD_DRX_REF        0x95   /* CMD=10 */
+#define DW3000_CMD_CCA_TX         0x97   /* CMD=11 */
+#define DW3000_CMD_TX_W4R         0x99   /* CMD=12 */
+#define DW3000_CMD_DTX_W4R        0x9B   /* CMD=13 */
+#define DW3000_CMD_DTX_TS_W4R     0x9D   /* CMD=14 */
+#define DW3000_CMD_DTX_RS_W4R     0x9F   /* CMD=15 */
+#define DW3000_CMD_DTX_REF_W4R    0xA1   /* CMD=16 */
+#define DW3000_CMD_CCA_TX_W4R     0xA3   /* CMD=17 */
+#define DW3000_CMD_CLR_IRQS       0xA5   /* CMD=18 */
+#define DW3000_CMD_DB_TOGGLE      0xA7   /* CMD=19 */
 
 /* ================================================================
  * Register File 0x00: GEN_CFG_AES_0  (offsets 0x00 ~ 0x74)
@@ -93,14 +93,14 @@
 #define DW3000_STS_CFG0        0x20000   /* STS Config (4B) */
 #define DW3000_STS_CTRL        0x20004   /* STS Control */
 #define DW3000_STS_STS         0x20008   /* STS Status / ACC_QUAL */
-#define DW3000_STS_KEY0        0x20010   /* STS AES Key Reg 0 */
-#define DW3000_STS_KEY1        0x20014   /* STS AES Key Reg 1 */
-#define DW3000_STS_KEY2        0x20018   /* STS AES Key Reg 2 */
-#define DW3000_STS_KEY3        0x2001C   /* STS AES Key Reg 3 */
-#define DW3000_STS_IV0         0x20020   /* STS AES IV Reg 0 */
-#define DW3000_STS_IV1         0x20024   /* STS AES IV Reg 1 */
-#define DW3000_STS_IV2         0x20028   /* STS AES IV Reg 2 */
-#define DW3000_STS_IV3         0x2002C   /* STS AES IV Reg 3 */
+#define DW3000_STS_KEY0        0x2000C   /* STS AES Key Reg 0 */
+#define DW3000_STS_KEY1        0x20010   /* STS AES Key Reg 1 */
+#define DW3000_STS_KEY2        0x20014   /* STS AES Key Reg 2 */
+#define DW3000_STS_KEY3        0x20018   /* STS AES Key Reg 3 */
+#define DW3000_STS_IV0         0x2001C   /* STS AES IV Reg 0 */
+#define DW3000_STS_IV1         0x20020   /* STS AES IV Reg 1 */
+#define DW3000_STS_IV2         0x20024   /* STS AES IV Reg 2 */
+#define DW3000_STS_IV3         0x20028   /* STS AES IV Reg 3 */
 
 /* ================================================================
  * Register File 0x06: RX_TUNE (DTUNE)
@@ -131,13 +131,40 @@
 #define DW3000_LDO_RLOAD       0x70050   /* LDO RLoad [EXT] */
 
 /* ================================================================
- * Register File 0x08: SAR / PGC
+ * Register File 0x08: SAR / PGC / RX_CAL
  * ================================================================ */
 #define DW3000_SAR_CTRL        0x80000   /* SAR ADC Control */
 #define DW3000_SAR_STATUS      0x80004   /* SAR ADC Status */
 #define DW3000_SAR_READING     0x80008   /* Temp + VBAT reading */
+#define DW3000_RX_CAL_CFG      0x4000C   /* RX PGF Calibration Config */
+#define DW3000_RX_CAL_RESI     0x40014   /* RX PGF Cal Result I */
+#define DW3000_RX_CAL_RESQ     0x4001C   /* RX PGF Cal Result Q */
+#define DW3000_RX_CAL_STS      0x40020   /* RX PGF Cal Status */
 #define DW3000_PGC_CTRL        0x80010   /* Pulse Generator Calibration */
 #define DW3000_PGC_STATUS      0x80014   /* PGC Status */
+
+/* RX_CAL_CFG bit definitions */
+#define RX_CAL_CFG_CAL_MODE_BIT_MASK    0x3U
+#define RX_CAL_CFG_CAL_EN_BIT_MASK      0x10U
+#define RX_CAL_CFG_COMP_DLY_BIT_OFFSET  16
+
+/* LDO_CTRL bit definitions for PGF LDOs */
+#define LDO_CTRL_LDO_VDDMS1_EN_BIT_MASK  0x1U
+#define LDO_CTRL_LDO_VDDMS3_EN_BIT_MASK  0x4U
+#define LDO_CTRL_LDO_VDDIF2_EN_BIT_MASK  0x100U
+
+/* PGF calibration constants */
+#define PGF_CAL_MAX_RETRIES     3
+#define PGF_CAL_ERR_VALUE       0x1FFFFFFFUL
+
+/* DGC configuration constants */
+#define DWT_DGC_CFG             0x32U       /* DGC threshold for PAC64 */
+#define DGC_CFG_THR_64_BIT_MASK 0x7E00U
+#define DGC_CFG_THR_64_BIT_OFFSET 9
+#define DGC_CFG_RX_TUNE_EN_BIT_MASK 0x1U
+
+/* Preamble detection threshold (DTUNE3) */
+#define PD_THRESH_DEFAULT       0xAF5F584CUL
 
 /* ================================================================
  * Register File 0x09: FS_CTRL (PLL)
@@ -186,6 +213,7 @@
  * ================================================================ */
 #define DW3000_EVC_CTRL        0xF0000   /* Event Counter Control */
 #define DW3000_SYS_STATE_LO    0xF0030   /* System State (RO) */
+#define DW3000_SYS_STATE_IDLE_PLL 0x00030000UL /* Observed stable IDLE_PLL state */
 
 /* ================================================================
  * Register File 0x03: DGC
@@ -321,11 +349,18 @@
 #define CIA_TDOA_1_PDOA_BIT_MASK       0x3FFF0000UL /* PDOA value [29:16], 14-bit signed */
 
 /* ================================================================
- * CLK_CTRL bit definitions
+ * CLK_CTRL bit definitions (0x110004)
+ * SYS_CLK[1:0]: 00=AUTO, 01=FOSC/4, 10=PLL, 11=FOSC
+ * TX_CLK[3:2]:  00=AUTO, 01=FOSC/4, 10=PLL, 11=FOSC
  * ================================================================ */
-#define CLK_CTRL_SYS_CLK_SEL_MASK     0x3U   /* 00=FOSC/4, 01=PLL, 10=FOSC */
-#define CLK_CTRL_TX_CLK_SEL_MASK      0x30U  /* TX clock select */
-#define CLK_CTRL_RX_CLK_SEL_MASK      0xCU   /* RX clock select */
+#define CLK_CTRL_SYS_CLK_SEL_MASK     0x3U
+#define CLK_CTRL_TX_CLK_SEL_MASK      0xCU   /* bits [3:2] */
+#define DWT_AUTO_CLKS                 0x0200U /* Standard auto-clock value (OTP_CLK_EN) */
+
+/* ================================================================
+ * SEQ_CTRL bit definitions (0x110008)
+ * ================================================================ */
+#define SEQ_CTRL_AINIT2IDLE_BIT_MASK   0x100U /* bit 8: trigger INIT_RC → IDLE_PLL */
 
 /* ================================================================
  * OTP_CFG bit definitions
@@ -338,7 +373,7 @@
 #define OTP_CFG_OPS_KICK               0x400U
 
 /* OTP memory addresses for factory calibrations */
-#define DW3000_OTP_XTAL_TRIM_ADDR      0x01
+#define DW3000_OTP_XTAL_TRIM_ADDR      0x1E  /* OTP address for XTAL trim (7-bit) */
 #define DW3000_OTP_ANTD_ADDR           0x04
 #define DW3000_OTP_LDO_TUNE_LO_ADDR   0x04
 #define DW3000_OTP_LDO_TUNE_HI_ADDR   0x05
@@ -346,8 +381,15 @@
 #define DW3000_OTP_DGC_TUNE_ADDR       0x20
 
 /* TX_CTRL_HI (PG Delay per channel) — from DW3000 User Manual Table 11-2 */
-#define TX_CTRL_HI_PG_DELAY_CH5        0x34U
-#define TX_CTRL_HI_PG_DELAY_CH9        0x34U
+/* Full 32-bit TX_CTRL_HI values (includes PG_DELAY) */
+#define RF_TXCTRL_CH5                  0x1C071134UL
+#define RF_TXCTRL_CH9                  0x1C010034UL
+/* RX_CTRL_HI (CH9 only) */
+#define RF_RXCTRL_CH9                  0x08B5A833UL
+/* LDO_RLOAD byte 1 value */
+#define LDO_RLOAD_VAL_B1               0x14U
+/* TX_CTRL_LO byte 2 value */
+#define RF_TXCTRL_LO_B2                0x0EU
 
 /* ================================================================
  * PLL_CFG values per channel
@@ -373,5 +415,60 @@
 #define DW3000_DEV_ID_PDOA_VALUE  0xDECA0312U
 #define DW3000_DEV_ID_RIDTAG      0xDECA0000U
 #define DW3000_DEV_ID_RIDTAG_MASK 0xFFFF0000U
+
+/* ================================================================
+ * SYS_CFG: STS mode bits (CP_SPC / CP_SDC)
+ * ================================================================ */
+#define SYS_CFG_CP_SPC_BIT_OFFSET      12
+#define SYS_CFG_CP_SPC_BIT_MASK        0x3000U
+#define SYS_CFG_CP_SDC_BIT_OFFSET      15
+#define SYS_CFG_CP_SDC_BIT_MASK        0x8000U
+
+/* STS mode values (written to CP_SPC field) */
+#define DWT_STS_MODE_OFF               0x0
+#define DWT_STS_MODE_1                 0x1
+#define DWT_STS_MODE_2                 0x2
+#define DWT_STS_MODE_ND                0x3
+
+/* ================================================================
+ * BIAS_CTRL bit definitions (register at DW3000_BIAS_CTRL = 0x11001F)
+ * ================================================================ */
+#define BIAS_CTRL_BIAS_MASK            0x1FU
+
+/* ================================================================
+ * DGC Software LUT Values (per Qorvo reference)
+ * ================================================================ */
+/* Channel 5 */
+#define CH5_DGC_LUT_0                  0x0001C0FDUL
+#define CH5_DGC_LUT_1                  0x0001C43EUL
+#define CH5_DGC_LUT_2                  0x0001C6BEUL
+#define CH5_DGC_LUT_3                  0x0001C77EUL
+#define CH5_DGC_LUT_4                  0x0001CF36UL
+#define CH5_DGC_LUT_5                  0x0001CFB5UL
+#define CH5_DGC_LUT_6                  0x0001CFF5UL
+/* Channel 9 */
+#define CH9_DGC_LUT_0                  0x0002A8FEUL
+#define CH9_DGC_LUT_1                  0x0002AC36UL
+#define CH9_DGC_LUT_2                  0x0002A5FEUL
+#define CH9_DGC_LUT_3                  0x0002AF3EUL
+#define CH9_DGC_LUT_4                  0x0002AF7DUL
+#define CH9_DGC_LUT_5                  0x0002AFB5UL
+#define CH9_DGC_LUT_6                  0x0002AFB5UL
+/* DGC config constants */
+#define DWT_DGC_CFG0                   0x10000240UL
+#define DWT_DGC_CFG1                   0x1B6DA489UL
+
+/* ================================================================
+ * OPS Table Selection (OTP_CFG bits [12:11])
+ * ================================================================ */
+#define DWT_OPSET_LONG                 (0x0U << 11)  /* preamble >= 256 */
+#define DWT_OPSET_SCP                  (0x1U << 11)  /* SCP mode */
+#define DWT_OPSET_SHORT                (0x2U << 11)  /* preamble < 256 */
+#define OTP_CFG_OPS_ID_BIT_MASK        0x1800U       /* bits [12:11] */
+
+/* ================================================================
+ * XTAL default trim value (when OTP is blank)
+ * ================================================================ */
+#define DW3000_XTAL_TRIM_DEFAULT       0x2EU
 
 #endif /* DW3000_REG_H */

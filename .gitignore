@@ -1,0 +1,17 @@
+# 构建输出
+cmake-build-debug/
+cmake-build-release/
+build/
+
+# IDE
+.idea/
+.vscode/settings.json
+
+# 调试临时输出
+config/debug_output.txt
+config/debug_result.txt
+config/debug_stderr.txt
+
+# OS
+Thumbs.db
+.DS_Store

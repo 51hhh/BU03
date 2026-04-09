@@ -29,6 +29,9 @@
 /* USER CODE BEGIN Includes */
 #include "bu03_driver.h"
 #include "bu03_ranging.h"
+#include "bu03_config.h"
+#include "dw3000_spi.h"
+#include "dw3000_reg.h"
 #include <stdio.h>
 #include <string.h>
 /* USER CODE END Includes */
@@ -41,22 +44,16 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
-/* ---- Role Selection: Set by compile flag or DIP switch ---- */
-/* 0 = TAG (initiator), 1 = ANCHOR (responder) */
+/* ---- Role Selection: from bu03_config.h ---- */
 #ifndef BU03_ROLE
 #define BU03_ROLE  0
 #endif
 
-/* Node addressing */
-#define MY_PAN_ID       0xDECA
-#define TAG_ADDR        0x0001
-#define ANCHOR_ADDR     0x0002
-
-/* Ranging interval for TAG (ms) */
-#define RANGING_INTERVAL_MS  100
-
-/* PDOA antenna spacing in meters (between BU03 dual antennas, typical ~20mm) */
-#define ANT_SPACING_M   0.020
+#define MY_PAN_ID       BU03_PAN_ID
+#define TAG_ADDR        BU03_TAG_ADDR
+#define ANCHOR_ADDR     BU03_ANCHOR_ADDR
+#define RANGING_INTERVAL_MS  BU03_RANGING_INTERVAL_MS
+#define ANT_SPACING_M   BU03_ANT_SPACING_M
 
 /* USER CODE END PD */
 
@@ -83,19 +80,13 @@ volatile uint32_t dbg_sys_status = 0;     /* SYS_STATUS after reset */
 volatile int      dbg_init_step  = 0;     /* tracks init progress: 1=gpio, 2=spi, 3=reset, 4=idle, 5=devid_read, 6=devid_ok, 7=fast_spi */
 volatile int      dbg_cfg_step   = 0;     /* tracks configure progress */
 volatile int      dbg_error_code = 0;     /* last error code */
-/* Hardware-level diagnostic variables */
-volatile uint32_t dbg_spi2_cr1   = 0;     /* SPI2->CR1 register */
-volatile uint32_t dbg_spi2_sr    = 0;     /* SPI2->SR register */
-volatile uint32_t dbg_gpioi_idr  = 0;     /* GPIOI input data register */
-volatile uint32_t dbg_gpioi_moder = 0;    /* GPIOI mode register */
-volatile uint32_t dbg_gpioi_afrl = 0;     /* GPIOI AF low register */
-volatile uint32_t dbg_gpioi_afrh = 0;     /* GPIOI AF high register */
-volatile uint32_t dbg_raw_spi_rx = 0;     /* raw 4-byte SPI read result */
-volatile uint32_t dbg_spi_hal_ret = 0;    /* HAL_SPI return code */
-/* MISO probe: IDR snapshots at different moments */
-volatile uint32_t dbg_miso_cs_high = 0;   /* GPIOI IDR with CS high (idle) */
-volatile uint32_t dbg_miso_cs_low  = 0;   /* GPIOI IDR with CS low (active) */
-volatile uint32_t dbg_miso_after_clk = 0; /* GPIOI IDR after sending clock */
+/* TWR runtime sampling counters */
+volatile uint32_t dbg_twr_ok_count = 0;
+volatile uint32_t dbg_twr_fail_count = 0;
+volatile int      dbg_last_twr_status = 0;
+volatile uint32_t dbg_last_fail_sts = 0;
+volatile float    dbg_last_distance = 0.0f;
+volatile float    dbg_last_angle = 0.0f;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -148,67 +139,17 @@ int main(void)
   MX_TIM10_Init();
   /* USER CODE BEGIN 2 */
 
+  /* ---- Boot indicator: green fast blink ---- */
+  for (int i = 0; i < 6; i++) {
+      HAL_GPIO_TogglePin(LED_G_GPIO_Port, LED_G_Pin);
+      HAL_Delay(50);
+  }
+  HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_RESET);
+
   /* ---- Debug: announce start via UART ---- */
   {
       const char *msg = "[BU03] Starting init...\r\n";
       HAL_UART_Transmit(&huart1, (uint8_t *)msg, strlen(msg), 50);
-  }
-
-  /* ---- Hardware-level SPI2 diagnostic ---- */
-  {
-      /* Capture SPI2 peripheral registers */
-      dbg_spi2_cr1  = SPI2->CR1;
-      dbg_spi2_sr   = SPI2->SR;
-
-      /* Capture GPIOB registers (PB12=CS, PB13=SCK, PB14=MISO, PB15=MOSI) */
-      dbg_gpioi_idr   = GPIOB->IDR;
-      dbg_gpioi_moder = GPIOB->MODER;
-      dbg_gpioi_afrl  = GPIOB->AFR[1];  /* AFR[1] for PB8-PB15 */
-
-      /* ---- SPI bus test: multiple read attempts with delays ---- */
-      /* Probe 1: MISO level with CS high (idle) */
-      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);
-      HAL_Delay(1);
-      dbg_miso_cs_high = GPIOB->IDR;
-
-      /* Probe 2: MISO level with CS low (DW3000 should react) */
-      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_RESET);
-      HAL_Delay(1);
-      dbg_miso_cs_low = GPIOB->IDR;
-      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);
-      HAL_Delay(5);
-
-      /* Attempt: Read DEV_ID with full-duplex TransmitReceive (Mode 0) */
-      uint8_t tx_buf[5] = {0x00, 0x00, 0x00, 0x00, 0x00};  /* read header + 4 dummy */
-      uint8_t rx_buf[5] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_RESET);
-      HAL_StatusTypeDef ret = HAL_SPI_TransmitReceive(&hspi2, tx_buf, rx_buf, 5, 100);
-      dbg_miso_after_clk = GPIOB->IDR;
-      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);
-      dbg_spi_hal_ret = (uint32_t)ret;
-      dbg_raw_spi_rx = (uint32_t)rx_buf[1]
-                     | ((uint32_t)rx_buf[2] << 8)
-                     | ((uint32_t)rx_buf[3] << 16)
-                     | ((uint32_t)rx_buf[4] << 24);
-
-      /* UART report all diagnostics */
-      int len = snprintf(uart_buf, sizeof(uart_buf),
-          "[HW] CR1=0x%04lX SR=0x%04lX MODER=0x%08lX AFR=0x%08lX\r\n",
-          (unsigned long)dbg_spi2_cr1, (unsigned long)dbg_spi2_sr,
-          (unsigned long)dbg_gpioi_moder, (unsigned long)dbg_gpioi_afrl);
-      HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
-
-      len = snprintf(uart_buf, sizeof(uart_buf),
-          "[HW] IDR: CShi=0x%04lX CSlo=0x%04lX afterCLK=0x%04lX\r\n",
-          (unsigned long)dbg_miso_cs_high, (unsigned long)dbg_miso_cs_low,
-          (unsigned long)dbg_miso_after_clk);
-      HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
-
-      len = snprintf(uart_buf, sizeof(uart_buf),
-          "[HW] Mode0=0x%08lX ret=%ld\r\n",
-          (unsigned long)dbg_raw_spi_rx,
-          (unsigned long)dbg_spi_hal_ret);
-      HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
   }
 
   dbg_init_step = 1;  /* about to call bu03_init */
@@ -218,13 +159,6 @@ int main(void)
   dbg_dev_id     = bu03_info.dev_id;
   dbg_error_code = (int)bu03_status;
   dbg_init_step  = (bu03_status == BU03_OK) ? 10 : -1;  /* 10=success, -1=fail */
-
-  /* ---- Post-init hardware snapshot (GPIO now configured by bu03_init) ---- */
-  dbg_spi2_cr1   = SPI2->CR1;
-  dbg_spi2_sr    = SPI2->SR;
-  dbg_gpioi_idr  = GPIOB->IDR;
-  dbg_gpioi_moder = GPIOB->MODER;
-  dbg_gpioi_afrl = GPIOB->AFR[1];  /* AFR[1] for PB8-PB15 */
 
   if (bu03_status != BU03_OK) {
       int len = snprintf(uart_buf, sizeof(uart_buf),
@@ -267,11 +201,17 @@ int main(void)
 
   /* ---- Configure PHY ---- */
   bu03_get_default_config(&bu03_phy_cfg);
-  /* CH5, 6.8Mbps, PRF64, Preamble 64, 4z SFD, PAC8, code 9 */
+  bu03_phy_cfg.channel         = BU03_CHANNEL;
+  bu03_phy_cfg.datarate        = BU03_DATARATE;
+  bu03_phy_cfg.preamble_len    = BU03_PREAMBLE;
+  bu03_phy_cfg.sfd_type        = BU03_SFD;
+  bu03_phy_cfg.pac             = BU03_PAC;
+  bu03_phy_cfg.tx_preamble_code = BU03_PREAMBLE_CODE;
+  bu03_phy_cfg.rx_preamble_code = BU03_PREAMBLE_CODE;
 #if (BU03_ROLE == 0)
   bu03_phy_cfg.pdoa_mode = BU03_PDOA_MODE_OFF;
 #else
-  bu03_phy_cfg.pdoa_mode = BU03_PDOA_MODE_1;  /* Anchor may use PDOA */
+  bu03_phy_cfg.pdoa_mode = BU03_PDOA_MODE_CFG;
 #endif
 
   {
@@ -290,10 +230,22 @@ int main(void)
                          (int)bu03_status);
       HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
       HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, GPIO_PIN_SET);
-      /* Halt: blink red LED 100ms = config fail */
+      /* Halt: blink red LED 500ms = config fail, repeat debug print */
       while (1) {
           HAL_GPIO_TogglePin(LED_R_GPIO_Port, LED_R_Pin);
-          HAL_Delay(100);
+          uint32_t sts = dw3000_spi_read32(DW3000_SYS_STATUS);
+          uint32_t sys_state = dw3000_spi_read32(DW3000_SYS_STATE_LO);
+          uint16_t pll_cfg = dw3000_spi_read16(DW3000_PLL_CFG);
+          uint16_t clk_ctrl = dw3000_spi_read16(DW3000_CLK_CTRL);
+          uint8_t  pll_cal = dw3000_spi_read8(DW3000_PLL_CAL);
+          int l2 = snprintf(uart_buf, sizeof(uart_buf),
+                            "[ERR] cfg=%d STS=0x%08lX ST=0x%08lX PLL=0x%04X CLK=0x%04X CAL=0x%02X\r\n",
+                            (int)bu03_status,
+                            (unsigned long)sts,
+                            (unsigned long)sys_state,
+                            pll_cfg, clk_ctrl, pll_cal);
+          HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, l2, 200);
+          HAL_Delay(1000);
       }
   }
 
@@ -301,6 +253,13 @@ int main(void)
       const char *msg = "[BU03] Configure OK! Starting ranging...\r\n";
       HAL_UART_Transmit(&huart1, (uint8_t *)msg, strlen(msg), 50);
   }
+
+  /* Configure OK indicator: blue blink 3 times for both TAG and ANCHOR */
+  for (int i = 0; i < 6; i++) {
+      HAL_GPIO_TogglePin(LED_B_GPIO_Port, LED_B_Pin);
+      HAL_Delay(100);
+  }
+  HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_RESET);
 
   /* ---- Setup Ranging Config ---- */
 #if (BU03_ROLE == 0)
@@ -317,6 +276,11 @@ int main(void)
   bu03_rng_cfg.ant_spacing_m = ANT_SPACING_M;
   bu03_rng_cfg.channel       = bu03_phy_cfg.channel;
 
+  /* ---- Ready: green solid, waiting for ranging ---- */
+  HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
+
+  uint32_t last_ok_tick = 0;
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -330,25 +294,37 @@ int main(void)
 #if (BU03_ROLE == 0)
     /* ---- TAG: Initiate TWR ---- */
     bu03_status = bu03_tag_do_twr(&bu03_rng_cfg, &bu03_rng_result);
+    dbg_last_twr_status = (int)bu03_status;
     if (bu03_status == BU03_OK && bu03_rng_result.valid) {
-        /* Output distance via UART1 */
+      dbg_twr_ok_count++;
+      dbg_last_distance = bu03_rng_result.distance_m;
+      dbg_last_angle = bu03_rng_result.angle_deg;
+      last_ok_tick = HAL_GetTick();
         int len = snprintf(uart_buf, sizeof(uart_buf),
                            "D:%.3f m A:%.1f deg\r\n",
                            bu03_rng_result.distance_m,
                            bu03_rng_result.angle_deg);
         HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 50);
-        HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
-        HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, GPIO_PIN_RESET);
     } else {
+      dbg_twr_fail_count++;
+    }
+    /* LED: blue if connected recently (<1s), else green (waiting) */
+    if ((HAL_GetTick() - last_ok_tick) < 1000 && last_ok_tick != 0) {
         HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_RESET);
-        HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_SET);
+    } else {
+        HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
     }
     HAL_Delay(RANGING_INTERVAL_MS);
 
 #else
     /* ---- ANCHOR: Wait for Poll, respond ---- */
     bu03_status = bu03_anchor_respond_twr(&bu03_rng_cfg, &bu03_rng_result);
+    dbg_last_twr_status = (int)bu03_status;
     if (bu03_status == BU03_OK && bu03_rng_result.valid) {
+      dbg_twr_ok_count++;
+      last_ok_tick = HAL_GetTick();
         if (bu03_rng_cfg.pdoa_enabled) {
             int len = snprintf(uart_buf, sizeof(uart_buf),
                                "PDOA:%.4f rad  Angle:%.1f deg\r\n",
@@ -356,9 +332,16 @@ int main(void)
                                bu03_rng_result.angle_deg);
             HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 50);
         }
-        HAL_GPIO_TogglePin(LED_B_GPIO_Port, LED_B_Pin);
     } else {
-        bu03_force_idle();
+        dbg_twr_fail_count++;
+    }
+    /* LED: blue if connected recently (<1s), else green (waiting) */
+    if ((HAL_GetTick() - last_ok_tick) < 1000 && last_ok_tick != 0) {
+        HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_SET);
+    } else {
+        HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
     }
 #endif
   }

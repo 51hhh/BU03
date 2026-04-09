@@ -77,18 +77,21 @@ static void dw3000_gpio_init(void)
  * ================================================================ */
 static uint32_t otp_read(uint16_t otp_addr)
 {
+    /* Step 1: Enable manual OTP control */
+    uint16_t otp_cfg = dw3000_spi_read16(DW3000_OTP_CFG);
+    dw3000_spi_write16(DW3000_OTP_CFG, otp_cfg | OTP_CFG_OTP_MAN_CTR_EN);
+
+    /* Step 2: Write OTP address */
     dw3000_spi_write16(DW3000_OTP_ADDR, otp_addr);
 
-    uint16_t otp_cfg = dw3000_spi_read16(DW3000_OTP_CFG);
-    otp_cfg |= OTP_CFG_OTP_READ;
-    dw3000_spi_write16(DW3000_OTP_CFG, otp_cfg);
+    /* Step 3: Clear OTP_MAN, set OTP_READ */
+    dw3000_spi_write16(DW3000_OTP_CFG,
+        (otp_cfg & ~OTP_CFG_OTP_MAN_CTR_EN) | OTP_CFG_OTP_READ);
 
-    HAL_Delay(1);
-
+    /* Step 4: Read data */
     uint32_t val = dw3000_spi_read32(DW3000_OTP_RDATA);
 
-    /* Clear read bit */
-    otp_cfg &= ~OTP_CFG_OTP_READ;
+    /* Step 5: Clear OTP_READ */
     dw3000_spi_write16(DW3000_OTP_CFG, otp_cfg);
 
     return val;
@@ -105,6 +108,11 @@ static bu03_status_t wait_pll_lock(uint32_t timeout_ms)
         if (status & SYS_STATUS_CP_LOCK_BIT_MASK) {
             /* Clear the CP_LOCK flag */
             dw3000_spi_write32(DW3000_SYS_STATUS, SYS_STATUS_CP_LOCK_BIT_MASK);
+            return BU03_OK;
+        }
+
+        /* Fallback: some modules do not latch CP_LOCK reliably, but state reaches IDLE_PLL */
+        if (dw3000_spi_read32(DW3000_SYS_STATE_LO) == DW3000_SYS_STATE_IDLE_PLL) {
             return BU03_OK;
         }
     }
@@ -233,24 +241,95 @@ void bu03_load_otp_calibration(void)
 {
     /* Read and apply XTAL trim */
     uint32_t otp_val = otp_read(DW3000_OTP_XTAL_TRIM_ADDR);
-    uint8_t xtal_trim = otp_val & 0x3F;
-    if (xtal_trim != 0) {
-        uint8_t current = dw3000_spi_read8(DW3000_XTAL);
-        current = (current & 0xC0) | xtal_trim;
-        dw3000_spi_write8(DW3000_XTAL, current);
+    uint8_t xtal_trim = otp_val & 0x7F;
+    if (xtal_trim == 0) {
+        xtal_trim = DW3000_XTAL_TRIM_DEFAULT;  /* Fallback: 0x2E per Qorvo reference */
     }
+    uint8_t current = dw3000_spi_read8(DW3000_XTAL);
+    current = (current & 0x80) | xtal_trim;
+    dw3000_spi_write8(DW3000_XTAL, current);
 
-    /* Kick LDO tune from OTP */
+    /* Read BIAS tune from OTP and apply directly */
+    uint32_t bias_raw = otp_read(0x0A);  /* BIAS_TUNE OTP address */
+    uint8_t bias_tune = (uint8_t)((bias_raw >> 16) & BIAS_CTRL_BIAS_MASK);
+
+    /* Kick LDO + BIAS tune from OTP */
     uint16_t otp_cfg = dw3000_spi_read16(DW3000_OTP_CFG);
-    dw3000_spi_write16(DW3000_OTP_CFG, otp_cfg | OTP_CFG_LDO_KICK);
+    dw3000_spi_write16(DW3000_OTP_CFG, otp_cfg | OTP_CFG_LDO_KICK | OTP_CFG_BIAS_KICK);
     HAL_Delay(1);
 
-    /* Kick bias tune from OTP */
-    dw3000_spi_write16(DW3000_OTP_CFG, otp_cfg | OTP_CFG_BIAS_KICK);
-    HAL_Delay(1);
+    /* Direct write BIAS_CTRL register (per Qorvo _dwt_prog_ldo_and_bias_tune) */
+    if (bias_tune != 0) {
+        uint16_t bias_reg = dw3000_spi_read16(DW3000_BIAS_CTRL);
+        bias_reg = (bias_reg & ~BIAS_CTRL_BIAS_MASK) | bias_tune;
+        dw3000_spi_write16(DW3000_BIAS_CTRL, bias_reg);
+    }
 
     /* Restore OTP_CFG */
     dw3000_spi_write16(DW3000_OTP_CFG, otp_cfg);
+}
+
+/* ================================================================
+ * Internal: PGF (Pulse Generator Filter) RX Calibration
+ * CRITICAL: Must be called after PLL lock, before first RX.
+ * Without this, receiver sensitivity is severely degraded.
+ * Ported from Qorvo dwt_pgf_cal() / dwt_run_pgfcal().
+ * ================================================================ */
+static bu03_status_t bu03_pgf_cal(void)
+{
+    /* 1. Enable PGF LDOs */
+    uint16_t ldo_ctrl_save = dw3000_spi_read16(DW3000_LDO_CTRL);
+    dw3000_spi_write16(DW3000_LDO_CTRL,
+                       ldo_ctrl_save
+                       | LDO_CTRL_LDO_VDDIF2_EN_BIT_MASK
+                       | LDO_CTRL_LDO_VDDMS3_EN_BIT_MASK
+                       | LDO_CTRL_LDO_VDDMS1_EN_BIT_MASK);
+
+    /* 2. Put into cal mode: delay=2, mode=1 */
+    uint32_t cal_cfg = ((uint32_t)0x02 << RX_CAL_CFG_COMP_DLY_BIT_OFFSET)
+                     | (RX_CAL_CFG_CAL_MODE_BIT_MASK & 0x1);
+    dw3000_spi_write32(DW3000_RX_CAL_CFG, cal_cfg);
+
+    /* 3. Trigger calibration */
+    uint8_t cal_byte = dw3000_spi_read8(DW3000_RX_CAL_CFG);
+    cal_byte |= (uint8_t)RX_CAL_CFG_CAL_EN_BIT_MASK;
+    dw3000_spi_write8(DW3000_RX_CAL_CFG, cal_byte);
+
+    /* 4. Wait for completion (up to 3 retries × ~20µs) */
+    bu03_status_t result = BU03_OK;
+    bool cal_done = false;
+    for (int i = 0; i < PGF_CAL_MAX_RETRIES; i++) {
+        /* ~20µs delay via loop (no HAL_Delay for sub-ms) */
+        for (volatile int d = 0; d < 500; d++) { __NOP(); }
+        if (dw3000_spi_read8(DW3000_RX_CAL_STS) == 1) {
+            cal_done = true;
+            break;
+        }
+    }
+    if (!cal_done) {
+        result = BU03_ERR_TIMEOUT;
+    }
+
+    /* 5. Clean up: exit cal mode */
+    dw3000_spi_write8(DW3000_RX_CAL_CFG, 0);
+    dw3000_spi_write8(DW3000_RX_CAL_STS, 1);  /* clear status */
+
+    /* 6. Enable reading and verify results */
+    {
+        uint8_t cfg2 = dw3000_spi_read8(DW3000_RX_CAL_CFG + 2);
+        dw3000_spi_write8(DW3000_RX_CAL_CFG + 2, cfg2 | 0x01);
+    }
+    if (dw3000_spi_read32(DW3000_RX_CAL_RESI) == PGF_CAL_ERR_VALUE) {
+        result = BU03_ERR_TIMEOUT;  /* PGF I cal fail */
+    }
+    if (dw3000_spi_read32(DW3000_RX_CAL_RESQ) == PGF_CAL_ERR_VALUE) {
+        result = BU03_ERR_TIMEOUT;  /* PGF Q cal fail */
+    }
+
+    /* 7. Restore LDO state */
+    dw3000_spi_write16(DW3000_LDO_CTRL, ldo_ctrl_save);
+
+    return result;
 }
 
 bu03_status_t bu03_configure(const bu03_phy_config_t *cfg)
@@ -261,8 +340,10 @@ bu03_status_t bu03_configure(const bu03_phy_config_t *cfg)
     /* ---- Load Factory Calibration ---- */
     bu03_load_otp_calibration();
 
-    /* ---- CHAN_CTRL: channel + SFD type + preamble codes ---- */
-    uint32_t chan_ctrl = 0;
+    /* ---- CHAN_CTRL: channel + SFD type + preamble codes (read-modify-write) ---- */
+    uint32_t chan_ctrl = dw3000_spi_read32(DW3000_CHAN_CTRL);
+    chan_ctrl &= ~(CHAN_CTRL_RF_CHAN_BIT_MASK | CHAN_CTRL_SFD_TYPE_BIT_MASK
+                 | CHAN_CTRL_TX_PCODE_BIT_MASK | CHAN_CTRL_RX_PCODE_BIT_MASK);
     chan_ctrl |= (cfg->channel & CHAN_CTRL_RF_CHAN_BIT_MASK);
     chan_ctrl |= ((uint32_t)cfg->sfd_type << CHAN_CTRL_SFD_TYPE_BIT_OFFSET) & CHAN_CTRL_SFD_TYPE_BIT_MASK;
     chan_ctrl |= ((uint32_t)cfg->tx_preamble_code << CHAN_CTRL_TX_PCODE_BIT_OFFSET) & CHAN_CTRL_TX_PCODE_BIT_MASK;
@@ -278,18 +359,18 @@ bu03_status_t bu03_configure(const bu03_phy_config_t *cfg)
     tx_fctrl |= ((uint32_t)preamble_len_to_txpsr[cfg->preamble_len] << TX_FCTRL_TXPSR_BIT_OFFSET);
     dw3000_spi_write32(DW3000_TX_FCTRL, tx_fctrl);
 
-    /* ---- SYS_CFG: PDOA mode, PHR rate, CIA ---- */
+    /* ---- SYS_CFG: PDOA mode, STS mode (CP_SPC), PHR rate, CIA ---- */
     uint32_t sys_cfg = dw3000_spi_read32(DW3000_SYS_CFG);
-    sys_cfg &= ~SYS_CFG_PDOA_MODE_BIT_MASK;
+    sys_cfg &= ~(SYS_CFG_PDOA_MODE_BIT_MASK | SYS_CFG_PHR_6M8_BIT_MASK
+               | SYS_CFG_CP_SPC_BIT_MASK | SYS_CFG_CP_SDC_BIT_MASK);
     sys_cfg |= ((uint32_t)cfg->pdoa_mode << SYS_CFG_PDOA_MODE_BIT_OFFSET) & SYS_CFG_PDOA_MODE_BIT_MASK;
     if (cfg->datarate == BU03_DATARATE_6M8) {
         sys_cfg |= SYS_CFG_PHR_6M8_BIT_MASK;
-    } else {
-        sys_cfg &= ~SYS_CFG_PHR_6M8_BIT_MASK;
     }
     sys_cfg |= SYS_CFG_CIA_IPATOV_BIT_MASK;
-    /* Enable CIA on STS when PDOA is active */
+    /* Enable STS mode (CP_SPC) and CIA on STS when PDOA is active */
     if (cfg->pdoa_mode != BU03_PDOA_MODE_OFF) {
+        sys_cfg |= ((uint32_t)DWT_STS_MODE_1 << SYS_CFG_CP_SPC_BIT_OFFSET) & SYS_CFG_CP_SPC_BIT_MASK;
         sys_cfg |= SYS_CFG_CIA_STS_BIT_MASK;
     }
     dw3000_spi_write32(DW3000_SYS_CFG, sys_cfg);
@@ -298,7 +379,7 @@ bu03_status_t bu03_configure(const bu03_phy_config_t *cfg)
     if (cfg->pdoa_mode != BU03_PDOA_MODE_OFF) {
         /* STS_CFG0: CPS_LEN = (64/8 - 1) = 7 → 64 STS symbols */
         dw3000_spi_write32(DW3000_STS_CFG0, 0x07);
-        /* Default STS key and IV (zeros) — both sides must match */
+        /* STS KEY/IV (IEEE 802.15.4z示例值) —— 收发双方必须一致 */
         dw3000_spi_write32(DW3000_STS_KEY0, 0x14EB220FUL);
         dw3000_spi_write32(DW3000_STS_KEY1, 0xF86050A8UL);
         dw3000_spi_write32(DW3000_STS_KEY2, 0xD1D336AAUL);
@@ -307,42 +388,53 @@ bu03_status_t bu03_configure(const bu03_phy_config_t *cfg)
         dw3000_spi_write32(DW3000_STS_IV1, 0xD37EC3CAUL);
         dw3000_spi_write32(DW3000_STS_IV2, 0xC44FA8FBUL);
         dw3000_spi_write32(DW3000_STS_IV3, 0x362EEB34UL);
-        /* Load STS key+IV into STS engine */
-        dw3000_spi_write8(DW3000_STS_CTRL, 0x01);
+        /* Load STS key+IV into STS engine (bit0=load) */
+        {
+            uint8_t sts_ctrl = dw3000_spi_read8(DW3000_STS_CTRL);
+            sts_ctrl |= 0x01U;
+            dw3000_spi_write8(DW3000_STS_CTRL, sts_ctrl);
+        }
     }
 
-    /* ---- DTUNE0: PAC size [1:0] + SFD timeout [31:16] ---- */
-    uint32_t dtune0 = (uint32_t)(cfg->pac & DTUNE0_PRE_PAC_SYM_MASK);
-    uint16_t sfd_toc = sfd_timeout_by_preamble[cfg->preamble_len];
-    dtune0 |= ((uint32_t)sfd_toc << 16);
-    dw3000_spi_write32(DW3000_DTUNE0, dtune0);
+    /* ---- DTUNE0: PAC size [1:0] (8-bit modify) + SFD timeout [31:16] (16-bit at offset+2) ---- */
+    {
+        uint8_t dtune0_lo = dw3000_spi_read8(DW3000_DTUNE0);
+        dtune0_lo = (dtune0_lo & ~DTUNE0_PRE_PAC_SYM_MASK) | (cfg->pac & DTUNE0_PRE_PAC_SYM_MASK);
+        dw3000_spi_write8(DW3000_DTUNE0, dtune0_lo);
+        uint16_t sfd_toc = sfd_timeout_by_preamble[cfg->preamble_len];
+        dw3000_spi_write16(DW3000_DTUNE0 + 2, sfd_toc);
+    }
 
-    /* ---- PLL Configuration ---- */
+    /* ---- Force clocks to PLL/TX mode for RF analog writes (Qorvo API) ---- */
+    {
+        /* FORCE_CLK_SYS_TX: SYS_CLK=2(PLL), TX_CLK=2(PLL), TX_BUF+RX_BUF ON */
+        uint16_t clk = 0x1800U    /* TX_BUF_CLK_ON | RX_BUF_CLK_ON */
+                     | (0x2U)     /* SYS_CLK = PLL */
+                     | (0x2U << 2); /* TX_CLK = PLL */
+        dw3000_spi_write16(DW3000_CLK_CTRL, clk);
+    }
+
+    /* ---- RF Analog Config (channel-dependent, per Qorvo reference) ---- */
     if (cfg->channel == BU03_CHANNEL_9) {
+        dw3000_spi_write32(DW3000_TX_CTRL_HI, RF_TXCTRL_CH9);
         dw3000_spi_write16(DW3000_PLL_CFG, PLL_CFG_CH9_VALUE);
+        dw3000_spi_write32(DW3000_RX_CTRL_HI, RF_RXCTRL_CH9);
     } else {
+        dw3000_spi_write32(DW3000_TX_CTRL_HI, RF_TXCTRL_CH5);
         dw3000_spi_write16(DW3000_PLL_CFG, PLL_CFG_CH5_VALUE);
     }
 
-    /* ---- TX power (use default or channel-specific) ---- */
-    if (cfg->channel == BU03_CHANNEL_9) {
-        dw3000_spi_write32(DW3000_TX_POWER, 0xFEFEFEFEUL);  /* CH9 max */
-    } else {
-        dw3000_spi_write32(DW3000_TX_POWER, 0xFEFEFEFEUL);  /* CH5 max */
-    }
+    /* LDO_RLOAD byte 1 */
+    dw3000_spi_write8(DW3000_LDO_RLOAD + 1, LDO_RLOAD_VAL_B1);
+    /* TX_CTRL_LO byte 2 */
+    dw3000_spi_write8(DW3000_TX_CTRL_LO + 2, RF_TXCTRL_LO_B2);
 
-    /* ---- PG Delay ---- */
-    if (cfg->channel == BU03_CHANNEL_9) {
-        dw3000_spi_write8(DW3000_TX_CTRL_HI, TX_CTRL_HI_PG_DELAY_CH9);
-    } else {
-        dw3000_spi_write8(DW3000_TX_CTRL_HI, TX_CTRL_HI_PG_DELAY_CH5);
-    }
+    /* TX power */
+    dw3000_spi_write32(DW3000_TX_POWER, 0xFEFEFEFEUL);
 
-    /* ---- DGC: enable automatic gain from OTP ---- */
-    uint16_t otp_cfg = dw3000_spi_read16(DW3000_OTP_CFG);
-    dw3000_spi_write16(DW3000_OTP_CFG, otp_cfg | OTP_CFG_DGC_KICK);
-    HAL_Delay(1);
-    dw3000_spi_write16(DW3000_OTP_CFG, otp_cfg);
+    /* ---- DGC: check OTP then load from OTP or software fallback ---- */
+    uint32_t dgc_otp_val = otp_read(0x20);  /* DGC_TUNE OTP address */
+    bool dgc_from_otp = (dgc_otp_val == DWT_DGC_CFG0);
 
     /* ---- Antenna Delays ---- */
     dw3000_spi_write16(DW3000_TX_ANTD, cfg->tx_ant_delay);
@@ -356,20 +448,93 @@ bu03_status_t bu03_configure(const bu03_phy_config_t *cfg)
         bu03_set_rx_timeout(cfg->rx_timeout_uus);
     }
 
+    /* ---- OPS calibration: select SHORT/LONG table based on preamble length ---- */
+    {
+        uint16_t ops_sel;
+        if (cfg->preamble_len >= BU03_PREAMBLE_256) {
+            ops_sel = DWT_OPSET_LONG;   /* preamble >= 256 */
+        } else {
+            ops_sel = DWT_OPSET_SHORT;  /* preamble < 256 */
+        }
+        uint16_t oc = dw3000_spi_read16(DW3000_OTP_CFG);
+        oc &= ~OTP_CFG_OPS_ID_BIT_MASK;
+        dw3000_spi_write16(DW3000_OTP_CFG, oc | ops_sel | OTP_CFG_OPS_KICK);
+        HAL_Delay(1);
+        dw3000_spi_write16(DW3000_OTP_CFG, oc);
+    }
+
     /* ---- PLL calibration: trigger then verify lock ---- */
-    /* PLL_CAL value: 0x81 for both CH5 and CH9 (Qorvo DW3000 API reference) */
-    dw3000_spi_write32(DW3000_PLL_CAL, 0x81);
-    HAL_Delay(1);
-    /* Enable RX briefly to verify PLL locks */
-    dw3000_spi_fast_cmd(DW3000_CMD_RX);
-    bu03_status_t pll_result = wait_pll_lock(10);
-    bu03_force_idle();
+    dw3000_spi_write8(DW3000_PLL_CAL, 0x81);
+
+    /* Clear CP_LOCK status before triggering AINIT2IDLE */
+    dw3000_spi_write8(DW3000_SYS_STATUS, SYS_STATUS_CP_LOCK_BIT_MASK);
+
+    /* Revert to auto clocks (Qorvo: DWT_AUTO_CLKS = 0x0200) */
+    dw3000_spi_write16(DW3000_CLK_CTRL, DWT_AUTO_CLKS);
+
+    /* ★ CRITICAL: Set AINIT2IDLE — triggers sequencer IDLE_RC → IDLE_PLL ★ */
+    {
+        uint16_t seq_ctrl = dw3000_spi_read16(DW3000_SEQ_CTRL);
+        seq_ctrl |= SEQ_CTRL_AINIT2IDLE_BIT_MASK;
+        dw3000_spi_write16(DW3000_SEQ_CTRL, seq_ctrl);
+    }
+
+    /* Wait for PLL lock */
+    bu03_status_t pll_result = wait_pll_lock(100);
 
     if (pll_result != BU03_OK) {
         return BU03_ERR_PLL_LOCK;
     }
 
-    /* Clear all status bits */
+    /* ---- DGC: load automatic gain (OTP or software fallback) ---- */
+    if (dgc_from_otp) {
+        /* OTP has valid DGC data — kick from OTP */
+        uint16_t otp2 = dw3000_spi_read16(DW3000_OTP_CFG);
+        dw3000_spi_write16(DW3000_OTP_CFG, otp2 | OTP_CFG_DGC_KICK);
+        HAL_Delay(1);
+        dw3000_spi_write16(DW3000_OTP_CFG, otp2);
+    } else {
+        /* Software fallback: write DGC LUT per channel (per Qorvo reference) */
+        if (cfg->channel == BU03_CHANNEL_9) {
+            dw3000_spi_write32(DW3000_DGC_LUT_0_CFG, CH9_DGC_LUT_0);
+            dw3000_spi_write32(DW3000_DGC_LUT_1_CFG, CH9_DGC_LUT_1);
+            dw3000_spi_write32(DW3000_DGC_LUT_2_CFG, CH9_DGC_LUT_2);
+            dw3000_spi_write32(DW3000_DGC_LUT_3_CFG, CH9_DGC_LUT_3);
+            dw3000_spi_write32(DW3000_DGC_LUT_4_CFG, CH9_DGC_LUT_4);
+            dw3000_spi_write32(DW3000_DGC_LUT_5_CFG, CH9_DGC_LUT_5);
+            dw3000_spi_write32(DW3000_DGC_LUT_6_CFG, CH9_DGC_LUT_6);
+        } else {
+            dw3000_spi_write32(DW3000_DGC_LUT_0_CFG, CH5_DGC_LUT_0);
+            dw3000_spi_write32(DW3000_DGC_LUT_1_CFG, CH5_DGC_LUT_1);
+            dw3000_spi_write32(DW3000_DGC_LUT_2_CFG, CH5_DGC_LUT_2);
+            dw3000_spi_write32(DW3000_DGC_LUT_3_CFG, CH5_DGC_LUT_3);
+            dw3000_spi_write32(DW3000_DGC_LUT_4_CFG, CH5_DGC_LUT_4);
+            dw3000_spi_write32(DW3000_DGC_LUT_5_CFG, CH5_DGC_LUT_5);
+            dw3000_spi_write32(DW3000_DGC_LUT_6_CFG, CH5_DGC_LUT_6);
+        }
+        dw3000_spi_write32(DW3000_DGC_CFG0, DWT_DGC_CFG0);
+        dw3000_spi_write32(DW3000_DGC_CFG1, DWT_DGC_CFG1);
+    }
+    /* Set DGC threshold for PAC64 (preamble codes 9-24) */
+    {
+        uint16_t dgc = dw3000_spi_read16(DW3000_DGC_CFG);
+        dgc &= ~DGC_CFG_THR_64_BIT_MASK;
+        dgc |= (DWT_DGC_CFG << DGC_CFG_THR_64_BIT_OFFSET);
+        dw3000_spi_write16(DW3000_DGC_CFG, dgc);
+    }
+
+    /* ---- DTUNE3: Preamble detection threshold (mandatory) ---- */
+    dw3000_spi_write32(DW3000_DTUNE3, PD_THRESH_DEFAULT);
+
+    /* ---- PGF Calibration: CRITICAL for receiver to work ---- */
+    {
+        bu03_status_t pgf_res = bu03_pgf_cal();
+        if (pgf_res != BU03_OK) {
+            return pgf_res;  /* receiver calibration failed */
+        }
+    }
+
+    /* Clear all known status bits */
     dw3000_spi_write32(DW3000_SYS_STATUS, 0xFFFFFFFFUL);
 
     return BU03_OK;
@@ -427,13 +592,18 @@ bu03_status_t bu03_tx_start_delayed(uint32_t dx_time, bool ranging)
 {
     bu03_set_dx_time(dx_time);
 
-    if (ranging) {
+    {
         uint32_t tx_fctrl = dw3000_spi_read32(DW3000_TX_FCTRL);
+        if (ranging) {
         tx_fctrl |= TX_FCTRL_TR_BIT_MASK;
+        } else {
+            tx_fctrl &= ~TX_FCTRL_TR_BIT_MASK;
+        }
         dw3000_spi_write32(DW3000_TX_FCTRL, tx_fctrl);
     }
 
-    dw3000_spi_write32(DW3000_SYS_STATUS, SYS_STATUS_ALL_TX_EVENTS);
+    dw3000_spi_write32(DW3000_SYS_STATUS,
+                       SYS_STATUS_ALL_TX_EVENTS | SYS_STATUS_HPDWARN_BIT_MASK);
     dw3000_spi_fast_cmd(DW3000_CMD_DTX);
 
     uint32_t tick_start = HAL_GetTick();
@@ -446,7 +616,8 @@ bu03_status_t bu03_tx_start_delayed(uint32_t dx_time, bool ranging)
             return BU03_ERR_TIMEOUT;
         }
         if (status & SYS_STATUS_TXFRS_BIT_MASK) {
-            dw3000_spi_write32(DW3000_SYS_STATUS, SYS_STATUS_ALL_TX_EVENTS);
+            dw3000_spi_write32(DW3000_SYS_STATUS,
+                               SYS_STATUS_ALL_TX_EVENTS | SYS_STATUS_HPDWARN_BIT_MASK);
             return BU03_OK;
         }
     }
@@ -463,6 +634,9 @@ void bu03_rx_enable(void)
 {
     dw3000_spi_fast_cmd(DW3000_CMD_RX);
 }
+
+/* Debug: last SYS_STATUS that triggered an RX error/timeout */
+volatile uint32_t dbg_rx_err_status = 0;
 
 bu03_status_t bu03_rx_wait(bu03_rx_frame_t *frame, uint32_t timeout_ms)
 {
@@ -497,6 +671,7 @@ bu03_status_t bu03_rx_wait(bu03_rx_frame_t *frame, uint32_t timeout_ms)
         }
 
         if (status & SYS_STATUS_ALL_RX_ERR) {
+            dbg_rx_err_status = status;
             dw3000_spi_write32(DW3000_SYS_STATUS, SYS_STATUS_ALL_RX_EVENTS);
             bu03_force_idle();
 
@@ -507,6 +682,7 @@ bu03_status_t bu03_rx_wait(bu03_rx_frame_t *frame, uint32_t timeout_ms)
         }
     }
 
+    dbg_rx_err_status = dw3000_spi_read32(DW3000_SYS_STATUS);
     bu03_force_idle();
     return BU03_ERR_TIMEOUT;
 }
