@@ -27,4 +27,16 @@
 /* DW3000 chip type */
 #define CONFIG_DW3000_CHIP_DW3000 1
 
+/* ---- UWB Role & Address Configuration ---- */
+#ifndef UWB_ROLE
+#define UWB_ROLE  0  /* 0 = TAG, 1 = ANCHOR */
+#endif
+
+#define UWB_PAN_ID             0x4321
+#define UWB_TAG_ADDR           0x0001
+#define UWB_ANCHOR_ADDR        0x0002
+#define UWB_ANT_DELAY          16368
+#define UWB_TWR_DELAY_US       600
+#define UWB_RANGING_INTERVAL_MS 100
+
 #endif
