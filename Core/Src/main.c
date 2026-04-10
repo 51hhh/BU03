@@ -27,11 +27,16 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "bu03_driver.h"
-#include "bu03_ranging.h"
-#include "bu03_config.h"
+#include "platform_config.h"
+#include "platform_port.h"
+#include "dw3000_hw.h"
 #include "dw3000_spi.h"
-#include "dw3000_reg.h"
+#include "dwhw.h"
+#include "dwphy.h"
+#include "dwmac.h"
+#include "ranging.h"
+#include "deca_device_api.h"
+#include "log.h"
 #include <stdio.h>
 #include <string.h>
 /* USER CODE END Includes */
@@ -44,17 +49,6 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
-/* ---- Role Selection: from bu03_config.h ---- */
-#ifndef BU03_ROLE
-#define BU03_ROLE  0
-#endif
-
-#define MY_PAN_ID       BU03_PAN_ID
-#define TAG_ADDR        BU03_TAG_ADDR
-#define ANCHOR_ADDR     BU03_ANCHOR_ADDR
-#define RANGING_INTERVAL_MS  BU03_RANGING_INTERVAL_MS
-#define ANT_SPACING_M   BU03_ANT_SPACING_M
-
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -65,28 +59,19 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-bu03_dev_info_t         bu03_info;
-bu03_status_t           bu03_status;
-bu03_phy_config_t       bu03_phy_cfg;
-bu03_ranging_config_t   bu03_rng_cfg;
-bu03_ranging_result_t   bu03_rng_result;
-
-/* UART output buffer */
+static const char *LOG_TAG = "MAIN";
 static char uart_buf[128];
 
-/* Debug variables - visible in CLion debugger Watch window */
-volatile uint32_t dbg_dev_id     = 0;     /* DEV_ID read from SPI */
-volatile uint32_t dbg_sys_status = 0;     /* SYS_STATUS after reset */
-volatile int      dbg_init_step  = 0;     /* tracks init progress: 1=gpio, 2=spi, 3=reset, 4=idle, 5=devid_read, 6=devid_ok, 7=fast_spi */
-volatile int      dbg_cfg_step   = 0;     /* tracks configure progress */
-volatile int      dbg_error_code = 0;     /* last error code */
-/* TWR runtime sampling counters */
-volatile uint32_t dbg_twr_ok_count = 0;
+/* 调试变量 — GDB/OpenOCD 可观测 */
+volatile int      dbg_init_step      = 0;
+volatile uint32_t dbg_dev_id         = 0;
+volatile int      dbg_error_code     = 0;
+volatile int      dbg_cfg_step       = 0;
+volatile uint32_t dbg_twr_ok_count   = 0;
 volatile uint32_t dbg_twr_fail_count = 0;
 volatile int      dbg_last_twr_status = 0;
-volatile uint32_t dbg_last_fail_sts = 0;
-volatile float    dbg_last_distance = 0.0f;
-volatile float    dbg_last_angle = 0.0f;
+volatile float    dbg_last_distance  = 0.0f;
+volatile uint32_t dbg_last_tick      = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -97,6 +82,35 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+/* ---- libdeca 回调 ---- */
+
+static void on_rx(const struct rxbuf *buf)
+{
+    twr_handle_message(buf);
+}
+
+static void on_timeout(uint32_t status)
+{
+    dbg_twr_fail_count++;
+    dwt_rxenable(DWT_START_RX_IMMEDIATE);
+}
+
+static void on_error(uint32_t status)
+{
+    dbg_twr_fail_count++;
+    dwt_rxenable(DWT_START_RX_IMMEDIATE);
+}
+
+static void on_twr_result(uint64_t src, uint64_t dst, uint16_t dist_cm, uint16_t seq)
+{
+    dbg_twr_ok_count++;
+    dbg_last_distance = dist_cm / 100.0f;
+    dbg_last_tick = HAL_GetTick();
+    int len = snprintf(uart_buf, sizeof(uart_buf),
+                       "D:%.3f m seq:%u\r\n", dbg_last_distance, seq);
+    HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 50);
+}
 
 /* USER CODE END 0 */
 
@@ -146,140 +160,88 @@ int main(void)
   }
   HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_RESET);
 
-  /* ---- Debug: announce start via UART ---- */
   {
-      const char *msg = "[BU03] Starting init...\r\n";
+      const char *msg = "[BU03] libdeca init...\r\n";
       HAL_UART_Transmit(&huart1, (uint8_t *)msg, strlen(msg), 50);
   }
 
-  dbg_init_step = 1;  /* about to call bu03_init */
+  /* ---- Step 1: Platform init ---- */
+  dbg_init_step = 1;
+  deca_usleep_init();
+  dw3000_hw_init();
+  dw3000_hw_reset();
+  HAL_Delay(5);
 
-  /* ---- Initialize BU03 UWB module ---- */
-  bu03_status = bu03_init(&bu03_info);
-  dbg_dev_id     = bu03_info.dev_id;
-  dbg_error_code = (int)bu03_status;
-  dbg_init_step  = (bu03_status == BU03_OK) ? 10 : -1;  /* 10=success, -1=fail */
-
-  if (bu03_status != BU03_OK) {
+  /* ---- Step 2: Hardware init (SPI probe + DEV_ID read) ---- */
+  dbg_init_step = 2;
+  if (!dwhw_init()) {
+      dbg_error_code = -1;
       int len = snprintf(uart_buf, sizeof(uart_buf),
-                         "[BU03] init FAILED! status=%d, dev_id=0x%08lX\r\n",
-                         (int)bu03_status, (unsigned long)bu03_info.dev_id);
+                         "[BU03] dwhw_init FAILED!\r\n");
       HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
-
-      /* Also try a raw SPI read of DEV_ID for diagnostics */
-      {
-          extern SPI_HandleTypeDef hspi2;
-          uint8_t raw_hdr = 0x00;  /* 1-byte header: read base=0, sub=0 */
-          uint8_t raw_rx[4] = {0};
-          HAL_GPIO_WritePin(DW3000_CS_GPIO_Port, DW3000_CS_Pin, GPIO_PIN_RESET);
-          HAL_SPI_Transmit(&hspi2, &raw_hdr, 1, 10);
-          HAL_SPI_Receive(&hspi2, raw_rx, 4, 10);
-          HAL_GPIO_WritePin(DW3000_CS_GPIO_Port, DW3000_CS_Pin, GPIO_PIN_SET);
-
-          len = snprintf(uart_buf, sizeof(uart_buf),
-                         "[BU03] RAW SPI DEV_ID bytes: %02X %02X %02X %02X\r\n",
-                         raw_rx[0], raw_rx[1], raw_rx[2], raw_rx[3]);
-          HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
-      }
-
       HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, GPIO_PIN_SET);
-      /* Halt: blink red LED 200ms = init fail */
-      while (1) {
-          HAL_GPIO_TogglePin(LED_R_GPIO_Port, LED_R_Pin);
-          HAL_Delay(200);
-      }
+      while (1) { HAL_GPIO_TogglePin(LED_R_GPIO_Port, LED_R_Pin); HAL_Delay(200); }
   }
-
+  dbg_dev_id = dwt_readdevid();
   {
       int len = snprintf(uart_buf, sizeof(uart_buf),
-                         "[BU03] init OK! dev_id=0x%08lX (model=%u ver=%u rev=%u)\r\n",
-                         (unsigned long)bu03_info.dev_id,
-                         bu03_info.model, bu03_info.ver, bu03_info.rev);
+                         "[BU03] dwhw_init OK, dev_id=0x%08lX\r\n",
+                         (unsigned long)dbg_dev_id);
       HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
   }
-  HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
+  dbg_init_step = 3;
 
-  /* ---- Configure PHY ---- */
-  bu03_get_default_config(&bu03_phy_cfg);
-  bu03_phy_cfg.channel         = BU03_CHANNEL;
-  bu03_phy_cfg.datarate        = BU03_DATARATE;
-  bu03_phy_cfg.preamble_len    = BU03_PREAMBLE;
-  bu03_phy_cfg.sfd_type        = BU03_SFD;
-  bu03_phy_cfg.pac             = BU03_PAC;
-  bu03_phy_cfg.tx_preamble_code = BU03_PREAMBLE_CODE;
-  bu03_phy_cfg.rx_preamble_code = BU03_PREAMBLE_CODE;
-#if (BU03_ROLE == 0)
-  bu03_phy_cfg.pdoa_mode = BU03_PDOA_MODE_OFF;
+  /* ---- Step 3: PHY config ---- */
+  dbg_cfg_step = 1;
+  if (!dwphy_config()) {
+      dbg_error_code = -2;
+      int len = snprintf(uart_buf, sizeof(uart_buf),
+                         "[BU03] dwphy_config FAILED!\r\n");
+      HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
+      HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, GPIO_PIN_SET);
+      while (1) { HAL_GPIO_TogglePin(LED_R_GPIO_Port, LED_R_Pin); HAL_Delay(500); }
+  }
+  dbg_cfg_step = 5;
+
+  /* ---- Step 4: MAC init ---- */
+#if (UWB_ROLE == 0)
+  uint16_t my_addr = UWB_TAG_ADDR;
 #else
-  bu03_phy_cfg.pdoa_mode = BU03_PDOA_MODE_CFG;
+  uint16_t my_addr = UWB_ANCHOR_ADDR;
 #endif
 
-  {
-      const char *msg = "[BU03] Configuring PHY...\r\n";
-      HAL_UART_Transmit(&huart1, (uint8_t *)msg, strlen(msg), 50);
-  }
-
-  dbg_cfg_step = 1;  /* about to configure */
-
-  bu03_status = bu03_configure(&bu03_phy_cfg);
-  dbg_error_code = (int)bu03_status;
-  dbg_cfg_step   = (bu03_status == BU03_OK) ? 10 : -1;
-  if (bu03_status != BU03_OK) {
+  if (!dwmac_init(UWB_PAN_ID, my_addr, on_rx, on_timeout, on_error)) {
+      dbg_error_code = -3;
       int len = snprintf(uart_buf, sizeof(uart_buf),
-                         "[BU03] configure FAILED! status=%d\r\n",
-                         (int)bu03_status);
+                         "[BU03] dwmac_init FAILED!\r\n");
       HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
       HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, GPIO_PIN_SET);
-      /* Halt: blink red LED 500ms = config fail, repeat debug print */
-      while (1) {
-          HAL_GPIO_TogglePin(LED_R_GPIO_Port, LED_R_Pin);
-          uint32_t sts = dw3000_spi_read32(DW3000_SYS_STATUS);
-          uint32_t sys_state = dw3000_spi_read32(DW3000_SYS_STATE_LO);
-          uint16_t pll_cfg = dw3000_spi_read16(DW3000_PLL_CFG);
-          uint16_t clk_ctrl = dw3000_spi_read16(DW3000_CLK_CTRL);
-          uint8_t  pll_cal = dw3000_spi_read8(DW3000_PLL_CAL);
-          int l2 = snprintf(uart_buf, sizeof(uart_buf),
-                            "[ERR] cfg=%d STS=0x%08lX ST=0x%08lX PLL=0x%04X CLK=0x%04X CAL=0x%02X\r\n",
-                            (int)bu03_status,
-                            (unsigned long)sts,
-                            (unsigned long)sys_state,
-                            pll_cfg, clk_ctrl, pll_cal);
-          HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, l2, 200);
-          HAL_Delay(1000);
-      }
+      while (1) { HAL_GPIO_TogglePin(LED_R_GPIO_Port, LED_R_Pin); HAL_Delay(300); }
   }
+  dbg_cfg_step = 8;
+
+  /* ---- Step 5: Enable IRQ + antenna delay + TWR ---- */
+  dw3000_hw_init_interrupt();
+  dwphy_set_antenna_delay(UWB_ANT_DELAY);
+  twr_init(UWB_TWR_DELAY_US, true);
+  twr_set_observer(on_twr_result);
+  dbg_cfg_step = 10;
 
   {
-      const char *msg = "[BU03] Configure OK! Starting ranging...\r\n";
+      const char *msg = "[BU03] Init complete, starting ranging\r\n";
       HAL_UART_Transmit(&huart1, (uint8_t *)msg, strlen(msg), 50);
   }
 
-  /* Configure OK indicator: blue blink 3 times for both TAG and ANCHOR */
+  /* Config OK: blue blink 3 times */
   for (int i = 0; i < 6; i++) {
       HAL_GPIO_TogglePin(LED_B_GPIO_Port, LED_B_Pin);
       HAL_Delay(100);
   }
   HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_RESET);
-
-  /* ---- Setup Ranging Config ---- */
-#if (BU03_ROLE == 0)
-  /* TAG */
-  bu03_rng_cfg.my_short_addr = TAG_ADDR;
-  bu03_rng_cfg.peer_addr     = ANCHOR_ADDR;
-#else
-  /* ANCHOR */
-  bu03_rng_cfg.my_short_addr = ANCHOR_ADDR;
-  bu03_rng_cfg.peer_addr     = TAG_ADDR;
-#endif
-  bu03_rng_cfg.my_pan_id     = MY_PAN_ID;
-  bu03_rng_cfg.pdoa_enabled  = (bu03_phy_cfg.pdoa_mode != BU03_PDOA_MODE_OFF);
-  bu03_rng_cfg.ant_spacing_m = ANT_SPACING_M;
-  bu03_rng_cfg.channel       = bu03_phy_cfg.channel;
-
-  /* ---- Ready: green solid, waiting for ranging ---- */
   HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
 
   uint32_t last_ok_tick = 0;
+  uint32_t last_twr_tick = 0;
 
   /* USER CODE END 2 */
 
@@ -291,59 +253,28 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
 
-#if (BU03_ROLE == 0)
-    /* ---- TAG: Initiate TWR ---- */
-    bu03_status = bu03_tag_do_twr(&bu03_rng_cfg, &bu03_rng_result);
-    dbg_last_twr_status = (int)bu03_status;
-    if (bu03_status == BU03_OK && bu03_rng_result.valid) {
-      dbg_twr_ok_count++;
-      dbg_last_distance = bu03_rng_result.distance_m;
-      dbg_last_angle = bu03_rng_result.angle_deg;
-      last_ok_tick = HAL_GetTick();
-        int len = snprintf(uart_buf, sizeof(uart_buf),
-                           "D:%.3f m A:%.1f deg\r\n",
-                           bu03_rng_result.distance_m,
-                           bu03_rng_result.angle_deg);
-        HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 50);
-    } else {
-      dbg_twr_fail_count++;
-    }
-    /* LED: blue if connected recently (<1s), else green (waiting) */
-    if ((HAL_GetTick() - last_ok_tick) < 1000 && last_ok_tick != 0) {
-        HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_RESET);
-        HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_SET);
-    } else {
-        HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_RESET);
-        HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
-    }
-    HAL_Delay(RANGING_INTERVAL_MS);
+    /* 处理 IRQ 产生的事件 (bare-metal polling) */
+    dwtask_process();
 
-#else
-    /* ---- ANCHOR: Wait for Poll, respond ---- */
-    bu03_status = bu03_anchor_respond_twr(&bu03_rng_cfg, &bu03_rng_result);
-    dbg_last_twr_status = (int)bu03_status;
-    if (bu03_status == BU03_OK && bu03_rng_result.valid) {
-      dbg_twr_ok_count++;
-      last_ok_tick = HAL_GetTick();
-        if (bu03_rng_cfg.pdoa_enabled) {
-            int len = snprintf(uart_buf, sizeof(uart_buf),
-                               "PDOA:%.4f rad  Angle:%.1f deg\r\n",
-                               bu03_rng_result.pdoa_rad,
-                               bu03_rng_result.angle_deg);
-            HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 50);
+#if (UWB_ROLE == 0)
+    /* ---- TAG: 定时发起 DS-TWR ---- */
+    if ((HAL_GetTick() - last_twr_tick) >= UWB_RANGING_INTERVAL_MS) {
+        last_twr_tick = HAL_GetTick();
+        if (!twr_start((uint64_t)UWB_ANCHOR_ADDR)) {
+            dbg_twr_fail_count++;
         }
-    } else {
-        dbg_twr_fail_count++;
-    }
-    /* LED: blue if connected recently (<1s), else green (waiting) */
-    if ((HAL_GetTick() - last_ok_tick) < 1000 && last_ok_tick != 0) {
-        HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_RESET);
-        HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_SET);
-    } else {
-        HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_RESET);
-        HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
     }
 #endif
+    /* ANCHOR: 被动接收, 由 on_rx 回调自动处理 */
+
+    /* LED 状态: 蓝色=最近有测距成功, 绿色=等待中 */
+    if (dbg_last_tick != 0 && (HAL_GetTick() - dbg_last_tick) < 1000) {
+        HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_SET);
+    } else {
+        HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
+    }
   }
   /* USER CODE END 3 */
 }
