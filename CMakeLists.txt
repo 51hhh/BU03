@@ -73,7 +73,6 @@ file(GLOB_RECURSE DRIVER_SOURCES "Drivers/*.*")
 
 # Decadriver sources
 set(DECADRIVER_SOURCES
-    Lib/dw3000-decadriver/dwt_uwb_driver/deca_compat.c
     Lib/dw3000-decadriver/dwt_uwb_driver/deca_interface.c
     Lib/dw3000-decadriver/dwt_uwb_driver/deca_rsl.c
     Lib/dw3000-decadriver/dwt_uwb_driver/dw3000/dw3000_device.c

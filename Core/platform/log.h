@@ -16,6 +16,7 @@
 #define LOG_ERR_IRQ(fmt, ...)
 
 /* Debug trace macros used by libdeca */
+#define LOG_DBG(fmt, ...)     printf("[DBG] %s: " fmt "\r\n", LOG_TAG, ##__VA_ARGS__)
 #define DBG_UWB(fmt, ...)     printf("[DBG] %s: " fmt "\r\n", LOG_TAG, ##__VA_ARGS__)
 #define DBG_UWB_IRQ(fmt, ...)
 
