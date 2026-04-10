@@ -49,11 +49,53 @@ else ()
     add_compile_options(-Og -g)
 endif ()
 
-include_directories(Core/Inc Core/application Drivers/STM32F4xx_HAL_Driver/Inc Drivers/STM32F4xx_HAL_Driver/Inc/Legacy Drivers/CMSIS/Device/ST/STM32F4xx/Include Drivers/CMSIS/Include)
+include_directories(
+    Core/Inc
+    Core/platform
+    Drivers/STM32F4xx_HAL_Driver/Inc
+    Drivers/STM32F4xx_HAL_Driver/Inc/Legacy
+    Drivers/CMSIS/Device/ST/STM32F4xx/Include
+    Drivers/CMSIS/Include
+    # decadriver headers
+    Lib/dw3000-decadriver/dwt_uwb_driver
+    Lib/dw3000-decadriver/dwt_uwb_driver/dw3000
+    Lib/dw3000-decadriver/dwt_uwb_driver/lib/qmath/include
+    Lib/dw3000-decadriver/platform
+    # libdeca headers
+    Lib/libdeca
+)
 
-add_definitions(-DDEBUG -DUSE_HAL_DRIVER -DSTM32F407xx)
+add_definitions(-DDEBUG -DUSE_HAL_DRIVER -DSTM32F407xx -DCONFIG_DW3000_CHIP_DW3000=1)
 
-file(GLOB_RECURSE SOURCES "Core/*.*" "Drivers/*.*")
+# STM32 HAL + Core sources (exclude old application/ directory)
+file(GLOB_RECURSE CORE_SOURCES "Core/Inc/*.*" "Core/Src/*.*" "Core/Startup/*.*" "Core/platform/*.*")
+file(GLOB_RECURSE DRIVER_SOURCES "Drivers/*.*")
+
+# Decadriver sources
+set(DECADRIVER_SOURCES
+    Lib/dw3000-decadriver/dwt_uwb_driver/deca_compat.c
+    Lib/dw3000-decadriver/dwt_uwb_driver/deca_interface.c
+    Lib/dw3000-decadriver/dwt_uwb_driver/deca_rsl.c
+    Lib/dw3000-decadriver/dwt_uwb_driver/dw3000/dw3000_device.c
+    Lib/dw3000-decadriver/dwt_uwb_driver/lib/qmath/src/qmath.c
+    Lib/dw3000-decadriver/platform/deca_compat.c
+)
+
+# libdeca sources
+set(LIBDECA_SOURCES
+    Lib/libdeca/dwhw.c
+    Lib/libdeca/dwphy.c
+    Lib/libdeca/dwmac.c
+    Lib/libdeca/dwmac_irq.c
+    Lib/libdeca/dwproto.c
+    Lib/libdeca/dwtime.c
+    Lib/libdeca/dwutil.c
+    Lib/libdeca/mac802154.c
+    Lib/libdeca/ranging.c
+    Lib/libdeca/blink.c
+)
+
+set(SOURCES ${CORE_SOURCES} ${DRIVER_SOURCES} ${DECADRIVER_SOURCES} ${LIBDECA_SOURCES})
 
 set(LINKER_SCRIPT ${CMAKE_SOURCE_DIR}/STM32F407IGHX_FLASH.ld)
 
