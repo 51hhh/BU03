@@ -168,25 +168,26 @@ int main(void)
   deca_usleep_init();
   dw3000_hw_init();
 
-  /* Wakeup DW3000 from potential deep sleep (SPI is off in DEEPSLEEP) */
+  /* Wake up DW3000 from potential deep sleep */
   dw3000_hw_wakeup();
-  HAL_Delay(5);  /* oscillator startup */
+  HAL_Delay(5);
 
-  /* Hardware reset with extended recovery time */
-  dw3000_hw_reset();
-
-  /* Set slow SPI before any DW3000 communication */
+  /* Hardware reset — DW3000 enters INIT_RC state after RST release */
   dw3000_spi_speed_slow();
+  dw3000_hw_reset();
 
   /* ---- Step 2: Hardware init (SPI probe + DEV_ID read) ---- */
   dbg_init_step = 2;
-  if (!dwhw_init()) {
-      dbg_error_code = -1;
-      int len = snprintf(uart_buf, sizeof(uart_buf),
-                         "[BU03] dwhw_init FAILED!\r\n");
-      HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
-      HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, GPIO_PIN_SET);
-      while (1) { HAL_GPIO_TogglePin(LED_R_GPIO_Port, LED_R_Pin); HAL_Delay(200); }
+  {
+      int ok = dwhw_init();
+      if (!ok) {
+          dbg_error_code = -1;
+          int len = snprintf(uart_buf, sizeof(uart_buf),
+                             "[BU03] dwhw_init FAILED!\r\n");
+          HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
+          HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, GPIO_PIN_SET);
+          while (1) { HAL_GPIO_TogglePin(LED_R_GPIO_Port, LED_R_Pin); HAL_Delay(200); }
+      }
   }
   dbg_dev_id = dwt_readdevid();
   {

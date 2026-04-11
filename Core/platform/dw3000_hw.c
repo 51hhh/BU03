@@ -99,7 +99,8 @@ void dw3000_hw_reset(void)
 	HAL_Delay(2);
 	/* Release RST (open-drain, floats high via internal pull-up on DW3000) */
 	HAL_GPIO_WritePin(DW3000_RST_GPIO_Port, DW3000_RST_Pin, GPIO_PIN_SET);
-	HAL_Delay(10); /* DW3000 needs ~5-10ms to enter INIT_RC after reset */
+	/* DW3000 needs ~5ms after reset release to enter INIT_RC state */
+	HAL_Delay(10);
 }
 
 void dw3000_hw_wakeup(void)

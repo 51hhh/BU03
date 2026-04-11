@@ -65,7 +65,7 @@ include_directories(
     Lib/libdeca
 )
 
-add_definitions(-DDEBUG -DUSE_HAL_DRIVER -DSTM32F407xx -DCONFIG_DW3000_CHIP_DW3000=1)
+add_definitions(-DDEBUG -DUSE_HAL_DRIVER -DSTM32F407xx -DCONFIG_DW3000_CHIP_DW3000=1 -DUWB_ROLE=1)
 
 # STM32 HAL + Core sources (exclude old application/ directory)
 file(GLOB_RECURSE CORE_SOURCES "Core/Inc/*.*" "Core/Src/*.*" "Core/Startup/*.*" "Core/platform/*.*")

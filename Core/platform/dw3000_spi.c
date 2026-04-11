@@ -4,6 +4,7 @@
  */
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
 
 #include "stm32f4xx_hal.h"
 #include "platform_config.h"
@@ -97,19 +98,25 @@ int32_t dw3000_spi_read(uint16_t headerLength, uint8_t* headerBuffer,
 	decaIrqStatus_t stat = decamutexon();
 	cs_low();
 
+	/* Use a single TransmitReceive to avoid full-duplex desync between
+	 * separate Transmit+Receive calls on STM32F4.  The TX buffer sends
+	 * the header followed by dummy 0x00 bytes; the RX buffer captures
+	 * everything, and we copy only the data portion after the header. */
+	uint16_t totalLen = headerLength + readLength;
+	uint8_t txBuf[totalLen];
+	uint8_t rxBuf[totalLen];
+
+	memcpy(txBuf, headerBuffer, headerLength);
+	memset(txBuf + headerLength, 0x00, readLength);
+
 	HAL_StatusTypeDef ret;
-	ret = HAL_SPI_Transmit(&DW3000_SPI_HANDLE, headerBuffer, headerLength, 10);
+	ret = HAL_SPI_TransmitReceive(&DW3000_SPI_HANDLE, txBuf, rxBuf, totalLen, 10);
 	if (ret != HAL_OK) {
-		LOG_ERR("SPI read hdr err %d", ret);
-		goto exit;
+		LOG_ERR("SPI read err %d", ret);
+	} else {
+		memcpy(readBuffer, rxBuf + headerLength, readLength);
 	}
 
-	ret = HAL_SPI_Receive(&DW3000_SPI_HANDLE, readBuffer, readLength, 10);
-	if (ret != HAL_OK) {
-		LOG_ERR("SPI read body err %d", ret);
-	}
-
-exit:
 	cs_high();
 	decamutexoff(stat);
 	return ret == HAL_OK ? DWT_SUCCESS : DWT_ERROR;
