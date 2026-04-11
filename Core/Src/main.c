@@ -169,11 +169,20 @@ int main(void)
   dbg_init_step = 1;
   deca_usleep_init();
   dw3000_hw_init();
+
+  /* Wakeup DW3000 from potential deep sleep (SPI is off in DEEPSLEEP) */
+  dw3000_hw_wakeup();
+  HAL_Delay(5);  /* oscillator startup */
+
+  /* Hardware reset with extended recovery time */
   dw3000_hw_reset();
-  HAL_Delay(5);
+
+  /* Set slow SPI before any DW3000 communication */
+  dw3000_spi_speed_slow();
 
   /* ---- Step 2: Hardware init (SPI probe + DEV_ID read) ---- */
   dbg_init_step = 2;
+  dw3000_spi_speed_slow();   /* dwt_probe reads DEV_ID before setslowrate callback */
   if (!dwhw_init()) {
       dbg_error_code = -1;
       int len = snprintf(uart_buf, sizeof(uart_buf),
