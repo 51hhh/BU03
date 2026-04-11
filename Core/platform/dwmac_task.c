@@ -4,6 +4,7 @@
  */
 #include <string.h>
 
+#include "stm32f4xx_hal.h"
 #include "dwmac.h"
 #include "platform/dwmac_task.h"
 #include "log.h"
@@ -46,6 +47,7 @@ int dwtask_queue_event(enum dwevent_e type, const void* data)
 		memcpy(&evt_queue[evt_head].data.status, data, sizeof(uint32_t));
 	}
 
+	__DMB();
 	evt_head = next;
 	return 0;
 }
@@ -57,6 +59,7 @@ int dwtask_queue_event(enum dwevent_e type, const void* data)
 void dwtask_process(void)
 {
 	while (evt_tail != evt_head) {
+		__DMB();
 		struct dwevent* evt = &evt_queue[evt_tail];
 
 		switch (evt->type) {

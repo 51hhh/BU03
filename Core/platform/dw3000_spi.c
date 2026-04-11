@@ -1,6 +1,6 @@
 /*
  * DW3000 SPI platform implementation for STM32F407
- * Uses SPI2: SCK=PI1, MISO=PI2, MOSI=PI3, CS=PB12 (software)
+ * Uses SPI2: SCK=PB13, MISO=PB14, MOSI=PB15, CS=PB12 (software)
  */
 #include <stdint.h>
 #include <stdbool.h>

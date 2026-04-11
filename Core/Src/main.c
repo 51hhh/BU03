@@ -93,13 +93,11 @@ static void on_rx(const struct rxbuf *buf)
 static void on_timeout(uint32_t status)
 {
     dbg_twr_fail_count++;
-    dwt_rxenable(DWT_START_RX_IMMEDIATE);
 }
 
 static void on_error(uint32_t status)
 {
     dbg_twr_fail_count++;
-    dwt_rxenable(DWT_START_RX_IMMEDIATE);
 }
 
 static void on_twr_result(uint64_t src, uint64_t dst, uint16_t dist_cm, uint16_t seq)
@@ -182,7 +180,6 @@ int main(void)
 
   /* ---- Step 2: Hardware init (SPI probe + DEV_ID read) ---- */
   dbg_init_step = 2;
-  dw3000_spi_speed_slow();   /* dwt_probe reads DEV_ID before setslowrate callback */
   if (!dwhw_init()) {
       dbg_error_code = -1;
       int len = snprintf(uart_buf, sizeof(uart_buf),
@@ -249,7 +246,6 @@ int main(void)
   HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, GPIO_PIN_RESET);
   HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
 
-  uint32_t last_ok_tick = 0;
   uint32_t last_twr_tick = 0;
 
   /* USER CODE END 2 */
@@ -261,6 +257,9 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+
+    /* 处理 DW3000 中断 (deferred ISR) */
+    dw3000_hw_process_irq();
 
     /* 处理 IRQ 产生的事件 (bare-metal polling) */
     dwtask_process();

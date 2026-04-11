@@ -13,6 +13,7 @@
 
 static const char* LOG_TAG = "DW3000";
 static volatile bool irq_enabled = false;
+static volatile bool irq_pending = false;
 
 int dw3000_hw_init(void)
 {
@@ -118,13 +119,23 @@ void dw3000_hw_wakeup_pin_low(void)
 
 /*
  * EXTI callback - called from HAL_GPIO_EXTI_Callback in stm32f4xx_it.c
- * Process all pending DW3000 interrupts
+ * Sets pending flag for deferred processing in main loop
  */
 void dw3000_hw_exti_callback(uint16_t GPIO_Pin)
 {
 	if (GPIO_Pin == DW3000_IRQ_Pin) {
-		while (HAL_GPIO_ReadPin(DW3000_IRQ_GPIO_Port, DW3000_IRQ_Pin) == GPIO_PIN_SET) {
-			dwt_isr();
-		}
+		irq_pending = true;
+	}
+}
+
+/*
+ * Process pending DW3000 interrupts - call from main loop
+ */
+void dw3000_hw_process_irq(void)
+{
+	if (!irq_pending) return;
+	irq_pending = false;
+	while (HAL_GPIO_ReadPin(DW3000_IRQ_GPIO_Port, DW3000_IRQ_Pin) == GPIO_PIN_SET) {
+		dwt_isr();
 	}
 }
