@@ -21,8 +21,8 @@ set twr_ok    [read_memory 0x200007b4 32 1]
 set twr_fail  [read_memory 0x200007b0 32 1]
 set dist_hex  [read_memory 0x200007ac 32 1]
 set last_tick [read_memory 0x200007a8 32 1]
-set tx_done   [read_memory 0x2000134c 32 1]
-set twr_cnum  [read_memory 0x2000136a 16 1]
+set tx_done   [read_memory 0x20001b74 32 1]
+set twr_cnum  [read_memory 0x20001b92 16 1]
 
 echo "init_step   = $init_step (expect 3)"
 echo "cfg_step    = $cfg_step (expect 10)"

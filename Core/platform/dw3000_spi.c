@@ -101,10 +101,18 @@ int32_t dw3000_spi_read(uint16_t headerLength, uint8_t* headerBuffer,
 	/* Use a single TransmitReceive to avoid full-duplex desync between
 	 * separate Transmit+Receive calls on STM32F4.  The TX buffer sends
 	 * the header followed by dummy 0x00 bytes; the RX buffer captures
-	 * everything, and we copy only the data portion after the header. */
+	 * everything, and we copy only the data portion after the header.
+	 * Static buffers used instead of VLA to avoid stack overflow on
+	 * large reads (ACC_MEM ~1024 bytes).  Safe because decamutexon()
+	 * serialises all SPI access. */
 	uint16_t totalLen = headerLength + readLength;
-	uint8_t txBuf[totalLen];
-	uint8_t rxBuf[totalLen];
+	static uint8_t txBuf[1040];
+	static uint8_t rxBuf[1040];
+	if (totalLen > sizeof(txBuf)) {
+		cs_high();
+		decamutexoff(stat);
+		return DWT_ERROR;
+	}
 
 	memcpy(txBuf, headerBuffer, headerLength);
 	memset(txBuf + headerLength, 0x00, readLength);

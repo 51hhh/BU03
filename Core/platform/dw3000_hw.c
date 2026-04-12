@@ -47,20 +47,12 @@ int dw3000_hw_init(void)
 
 int dw3000_hw_init_interrupt(void)
 {
-	GPIO_InitTypeDef gpio = {0};
-
-	LOG_INF("IRQ Init (PI5 EXTI rising)");
-
-	/* IRQ: input, pull-down, rising edge EXTI */
-	gpio.Pin = DW3000_IRQ_Pin;
-	gpio.Mode = GPIO_MODE_IT_RISING;
-	gpio.Pull = GPIO_PULLDOWN;
-	HAL_GPIO_Init(DW3000_IRQ_GPIO_Port, &gpio);
-
-	HAL_NVIC_SetPriority(DW3000_IRQ_EXTI_IRQn, 5, 0);
-	HAL_NVIC_EnableIRQ(DW3000_IRQ_EXTI_IRQn);
+	/* IRQ pin (PI5) not connected on current hardware.
+	 * SPI polling via dw3000_hw_process_irq() is used instead.
+	 * Skip EXTI configuration to avoid spurious interrupts from
+	 * the floating pin. */
+	LOG_INF("IRQ pin not connected, using SPI polling");
 	irq_enabled = true;
-
 	return 0;
 }
 
@@ -136,9 +128,7 @@ void dw3000_hw_exti_callback(uint16_t GPIO_Pin)
  */
 void dw3000_hw_process_irq(void)
 {
-	/* Poll SYS_STATUS bit 0 (IRQS) — any masked event pending */
-	uint32_t st = dwt_read_reg(0x44UL);
-	if (st & 0x1UL) {
+	if (dwt_checkirq()) {
 		dwt_isr();
 	}
 }

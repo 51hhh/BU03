@@ -1,4 +1,0 @@
-Warn : target was in unknown state when halt was requested
-[stm32f4x.cpu] halted due to debug-request, current mode: Thread 
-xPSR: 0x810f0000 pc: 0x0800301a msp: 0x2001ffa8
-shutdown command invoked
