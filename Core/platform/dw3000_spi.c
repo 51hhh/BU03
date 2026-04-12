@@ -39,6 +39,9 @@ void dw3000_spi_fini(void)
 	HAL_SPI_DeInit(&DW3000_SPI_HANDLE);
 }
 
+/* Speed switching directly manipulates SPI CR1 register because HAL
+ * provides no API for runtime baud rate change without full re-init.
+ * Sequence: disable SPE → modify BR bits → re-enable SPE. */
 void dw3000_spi_speed_slow(void)
 {
 	DW3000_SPI_HANDLE.Instance->CR1 &= ~SPI_CR1_SPE;
@@ -67,6 +70,8 @@ void dw3000_spi_wakeup(void)
 int32_t dw3000_spi_write(uint16_t headerLength, const uint8_t* headerBuffer,
 						 uint16_t bodyLength, const uint8_t* bodyBuffer)
 {
+	/* Write uses HAL_SPI_Transmit (TX-only) — no need to capture MISO data.
+	 * Read uses HAL_SPI_TransmitReceive for full-duplex sync (see EAMRW fix). */
 	decaIrqStatus_t stat = decamutexon();
 	cs_low();
 

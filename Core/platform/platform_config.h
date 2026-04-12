@@ -24,6 +24,12 @@
 /* IRQ EXTI line (PI5 → EXTI9_5_IRQn) */
 #define DW3000_IRQ_EXTI_IRQn  EXTI9_5_IRQn
 
+/* Hardware connection flags — set to 0 when pin is not physically wired.
+ * Current BU03 board: only SPI (6 wires), no RST/IRQ/WAKEUP. */
+#define DW3000_HAS_RST_PIN    0
+#define DW3000_HAS_IRQ_PIN    0
+#define DW3000_HAS_WAKEUP_PIN 0
+
 /* DW3000 chip type */
 #define CONFIG_DW3000_CHIP_DW3000 1
 
