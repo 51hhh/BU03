@@ -72,6 +72,7 @@ volatile uint32_t dbg_twr_fail_count = 0;
 volatile int      dbg_last_twr_status = 0;
 volatile float    dbg_last_distance  = 0.0f;
 volatile uint32_t dbg_last_tick      = 0;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -102,6 +103,10 @@ static void on_error(uint32_t status)
 
 static void on_twr_result(uint64_t src, uint64_t dst, uint16_t dist_cm, uint16_t seq)
 {
+    if (dist_cm >= 0xFFFE) {  /* TWR_FAILED_VALUE or TWR_OK_VALUE */
+        dbg_twr_fail_count++;
+        return;
+    }
     dbg_twr_ok_count++;
     dbg_last_distance = dist_cm / 100.0f;
     dbg_last_tick = HAL_GetTick();
@@ -232,6 +237,12 @@ int main(void)
   dwphy_set_antenna_delay(UWB_ANT_DELAY);
   twr_init(UWB_TWR_DELAY_US, true);
   twr_set_observer(on_twr_result);
+
+#if (UWB_ROLE == 1)
+  /* ANCHOR: 进入持续 RX 监听模式 */
+  dwmac_set_rx_reenable(true);
+#endif
+
   dbg_cfg_step = 10;
 
   {
@@ -259,7 +270,7 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
 
-    /* 处理 DW3000 中断 (deferred ISR) */
+    /* 处理 DW3000 中断 (SPI polling mode) */
     dw3000_hw_process_irq();
 
     /* 处理 IRQ 产生的事件 (bare-metal polling) */

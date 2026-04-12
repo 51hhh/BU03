@@ -130,13 +130,15 @@ void dw3000_hw_exti_callback(uint16_t GPIO_Pin)
 }
 
 /*
- * Process pending DW3000 interrupts - call from main loop
+ * Process pending DW3000 interrupts - call from main loop.
+ * Uses SYS_STATUS.IRQS polling because DW3000 IRQ pin appears not
+ * connected on this hardware revision.
  */
 void dw3000_hw_process_irq(void)
 {
-	if (!irq_pending) return;
-	irq_pending = false;
-	while (HAL_GPIO_ReadPin(DW3000_IRQ_GPIO_Port, DW3000_IRQ_Pin) == GPIO_PIN_SET) {
+	/* Poll SYS_STATUS bit 0 (IRQS) — any masked event pending */
+	uint32_t st = dwt_read_reg(0x44UL);
+	if (st & 0x1UL) {
 		dwt_isr();
 	}
 }
